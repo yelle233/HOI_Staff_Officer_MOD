@@ -148,7 +148,8 @@ def test_input_box_and_log_box_settings():
     assert "ignore_enter = yes" in box
     assert 'font = "hoi_18"' in box
     log = block(text, 'name = "ai_advisor_log"')
-    assert "maxWidth = 370" in log and "maxHeight = 2000" in log and 'text = "AI_ADVISOR_LOG_VIEW"' in log
+    assert ("maxWidth = 370" in log and "maxHeight = 336" in log
+            and 'scrollbartype = "standardtext_slider"' in log and 'text = "AI_ADVISOR_LOG_VIEW"' in log)
     assert "size = { width = 420" in block(text, 'name = "ai_advisor_window"')
 
 
@@ -193,7 +194,7 @@ def rect(container, screen_w=1280, screen_h=720):
 
 def test_every_scroll_container_has_a_background():
     text = GUI.read_text(encoding="utf-8")
-    scrolling = [b for _, b in blocks_of(text, "containerWindowType") if "verticalScrollbar" in b]
+    scrolling = [b for _, b in blocks_of(text, "containerWindowType") if "verticalScrollbar" in b or "scrollbartype" in b]
     assert scrolling
     for block in scrolling:
         assert "background = {" in block

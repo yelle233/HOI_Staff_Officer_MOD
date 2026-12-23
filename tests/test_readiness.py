@@ -700,6 +700,7 @@ def test_long_line_labels_keep_the_continue_hint_within_four_rows():
     d = desk()
     rows = d.answer("生产线效率", c).rows
     assert len(rows) <= 4 and any("继续" in t for _, t in rows)
+    assert d.answer("运输机和海军轰炸机现在有必要生产吗，对比现在的产线而言", c) is None
     assert all(width(t) <= 44 for _, t in rows)
 
 

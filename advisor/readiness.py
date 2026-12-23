@@ -34,6 +34,8 @@ LINE_FOLLOW = re.compile(r"那条线")
 WHY_FOLLOW = re.compile(r"为什么不先加(?:军工|厂)")
 ORDINAL = re.compile(r"第(\d+)条生产线")
 LINE_WORDS = re.compile(r"生产线|产线|哪条线")
+LINE_LIST = re.compile(r"(?:哪条(?:生产)?线|生产线(?:效率|列表|情况|缺资源|缺什么)|查看生产线|列出生产线)")
+LINE_ADVICE = re.compile(r"有必要|合理|该不该|要不要|怎么(?:配|分|产|造|安排|规划)|产什么|造什么|对比|推荐|建议|划算|值不值")
 DIVISION_WORDS = re.compile(r"师.*(?:缺|编制|装备|补给|组织度|作战计划|支援连)|(?:缺|编制|装备|补给|组织度|作战计划|支援连).*师")
 NATIONAL_WORDS = re.compile(r"库存|日产|全国缺口|多久补齐")
 INTENT = re.compile(r"调|该|如何|怎么|建议|优先|要不要|加厂|加军工|增产")
@@ -316,8 +318,9 @@ class Readiness:
             return _assess(UNREAD, []) if country is None else self._continue(country)
         if GENERIC_UNIT_GUIDE.search(q) and not RANK.search(q) and not ORDINAL.search(q):
             return self._forget()
+        line_list = bool(LINE_LIST.search(q) and not LINE_ADVICE.search(q))
         related = bool(ORG_FOLLOW.search(q) or LINE_FOLLOW.search(q) or WHY_FOLLOW.search(q) or ORDINAL.search(q)
-                       or RANK.search(q) or LINE_WORDS.search(q) or DIVISION_WORDS.search(q)
+                       or RANK.search(q) or line_list or DIVISION_WORDS.search(q)
                        or (NATIONAL_WORDS.search(q) and _category(q)))
         if country is None:
             return _assess(UNREAD, []) if related else self._forget()
@@ -347,7 +350,7 @@ class Readiness:
             return self._line_detail(int(ORDINAL.search(q)[1]), country)
         if NATIONAL_WORDS.search(q) and category:
             return self._national(q, category, country)
-        if LINE_WORDS.search(q) and "师" not in q:
+        if line_list and "师" not in q:
             return self._lines(country)
         if RANK.search(q) or DIVISION_WORDS.search(q):
             return self._rank(q, category, divs, refused, country)

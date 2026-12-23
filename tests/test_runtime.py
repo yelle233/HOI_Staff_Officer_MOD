@@ -839,7 +839,7 @@ def test_alert_bubble_shows_active_alert_and_clears_when_resolved(tmp_path):
     ctx.clock.t = 10
     ctx.session.step()
     bubble = ctx.client.log_values("AI_ADVISOR_ALERT")[-1]
-    assert "紧急(3)：" in bubble and "投降进度" in bubble
+    assert "【紧急(3)】" in bubble and "投降进度" in bubble
     ctx.countries["GER"] = country_text(RESOLVED_TEXT)
     ctx.clock.t = 15
     ctx.session.step()
@@ -932,12 +932,13 @@ def test_clear_command_clears_history_without_model(tmp_path):
 
 
 def test_history_keeps_four_rounds_newest_first(tmp_path):
-    ctx = make(tmp_path, polls=["Q1", "Q2", "Q3", "Q4", "Q5"])
-    for _ in range(5):
+    n = runtime.HISTORY_ROUNDS
+    ctx = make(tmp_path, polls=[f"Q{i:02d}" for i in range(1, n + 2)])
+    for _ in range(n + 1):
         ctx.session.step()
     text = ctx.client.last_log()
-    assert "你：Q1" not in text
-    assert text.index("你：Q5") < text.index("你：Q4") < text.index("你：Q3") < text.index("你：Q2")
+    assert "你：Q01" not in text
+    assert text.index(f"你：Q{n + 1:02d}") < text.index(f"你：Q{n:02d}") < text.index("你：Q02")
 
 
 def test_model_answer_is_sanitized_and_grounded(tmp_path):

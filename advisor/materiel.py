@@ -270,6 +270,12 @@ def lines(country):
         if key is not None and keys[key] > 1:
             key = None
         arch = _one(line, "archetype")
+        if not isinstance(arch, str):
+            eq_block = _single(line, "equipment", tag)
+            eq_type = _one(eq_block, "type") if eq_block is not None else None
+            if isinstance(eq_type, str):
+                base = eq_type.rsplit("_", 1)[0] if eq_type.rsplit("_", 1)[-1].isdigit() else eq_type
+                arch = base if base in CATEGORIES else eq_type
         active, requested = _one(line, "active_factories"), _one(line, "requested_factories")
         values = _single(line, "factory_efficiencies", tag)
         result.append(Line(

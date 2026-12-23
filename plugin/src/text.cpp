@@ -39,17 +39,10 @@ struct U32String {
 };
 const size_t kEbBufferOffset = 0x80;
 const size_t kEbTextOffset = 0x80 + 0x30;
-const size_t kItbParentOffset = 0x88;
-const size_t kContainerGuiObjOffset = 0x30;
-const size_t kItbTextOffset = 0x110;
-const size_t kVtableShowSlot = 0x78;
-const size_t kVtableHideSlot = 0x80;
 const size_t kVtableNameSlot = 0xa8;
 const size_t kMaxBoxChars = 65536;
 const char kLocPrefix[] = "AI_ADVISOR_";
 const char kInputBox[] = "ai_advisor_input";
-const char kAlertBubble[] = "ai_advisor_alert_bubble";
-const char kAlertWidget[] = "ai_advisor_alert_text";
 const char* const kWritableKeys[] = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE", "AI_ADVISOR_ALERT"};
 struct TextTarget {
     const char* widget;
@@ -210,41 +203,10 @@ void CallBoxName(void* p) {
     r->ok = true;
 }
 
-void SyncAlertBubbleInGuard(void* box, bool show) {
-    void* parent = *(void**)((uint8_t*)box + kItbParentOffset);
-    if (!parent) return;
-    // CInstantTextBox::m_pParent points to CContainerWindow (+0x0); its CGuiObject base sits at +0x30.
-    void* parentGui = (uint8_t*)parent + kContainerGuiObjOffset;
-    void** vt = *(void***)parentGui;
-    if (!vt) return;
-    auto getName = (const MsvcString*(__fastcall*)(void*))vt[kVtableNameSlot / 8];
-    if (!core::InText((void*)getName)) return;
-    const MsvcString* pname = getName(parentGui);
-    if (!pname || pname->size != sizeof(kAlertBubble) - 1) return;
-    const char* ptr = pname->cap > 15 ? pname->ptr : pname->buf;
-    if (memcmp(ptr, kAlertBubble, pname->size) != 0) return;
-    auto toggleFn = (void(__fastcall*)(void*))vt[(show ? kVtableShowSlot : kVtableHideSlot) / 8];
-    if (!core::InText((void*)toggleFn)) return;
-    toggleFn(parentGui);
-}
-
-struct AlertBubbleSync {
-    void* box;
-    bool ok;
-};
-void CallSyncAlertBubble(void* p) {
-    auto* r = static_cast<AlertBubbleSync*>(p);
-    if (!r->box || *(void**)r->box != g_itbVt) return;
-    auto* text = (const MsvcString*)((uint8_t*)r->box + kItbTextOffset);
-    SyncAlertBubbleInGuard(r->box, text->size > 0);
-    r->ok = true;
-}
-
 struct TextBoxRefresh {
     void* box;
     const char* widget;
     const char* key;
-    bool nonEmpty;
     bool ok;
 };
 void CallTextBoxRefresh(void* p) {
@@ -259,9 +221,6 @@ void CallTextBoxRefresh(void* p) {
     MsvcString localized = {};
     g_localize(&localized, r->key, nullptr, 0);
     o_itbSetText(r->box, &localized);
-    if (strcmp(r->widget, kAlertWidget) == 0) {
-        SyncAlertBubbleInGuard(r->box, r->nonEmpty);
-    }
     r->ok = true;
 }
 
@@ -399,25 +358,17 @@ void __fastcall hk_itbSetText(void* box, MsvcString* text) {
     if (!Guard(CallBoxName, &bn, "reading an instant text box name") || !bn.ok) return;
     const TextTarget* target = MatchTextTarget(bn.name);
     if (!target) return;
-    bool isNew = true;
     {
         std::lock_guard<std::recursive_mutex> lock(g_lock);
         for (auto& e : g_textBoxes) {
             if (e.box == box) {
                 e.widget = target->widget;
                 e.key = target->key;
-                isNew = false;
-                break;
+                return;
             }
         }
-        if (isNew) {
-            g_textBoxes.push_back({box, target->widget, target->key});
-            core::Log("textbox: tracking \"%s\" -> %s", target->widget, target->key);
-        }
-    }
-    if (strcmp(target->widget, kAlertWidget) == 0) {
-        AlertBubbleSync sync{box, false};
-        Guard(CallSyncAlertBubble, &sync, "syncing alert bubble visibility");
+        g_textBoxes.push_back({box, target->widget, target->key});
+        core::Log("textbox: tracking \"%s\" -> %s", target->widget, target->key);
     }
 }
 
@@ -431,7 +382,7 @@ void* __fastcall hk_itbDelDtor(void* box, unsigned flags) {
     return o_itbDelDtor(box, flags);
 }
 
-void RefreshTextBoxes(const std::string& key, bool nonEmpty) {
+void RefreshTextBoxes(const std::string& key) {
     if (!g_itbReady || !g_localizeReady) return;
     std::vector<TrackedTextBox> targets;
     {
@@ -440,7 +391,7 @@ void RefreshTextBoxes(const std::string& key, bool nonEmpty) {
             if (e.box && key == e.key) targets.push_back(e);
     }
     for (const auto& t : targets) {
-        TextBoxRefresh req{t.box, t.widget, t.key, nonEmpty, false};
+        TextBoxRefresh req{t.box, t.widget, t.key, false};
         if (!Guard(CallTextBoxRefresh, &req, "refreshing an instant text box") || !req.ok) {
             UntrackTextBox(t.box);
         }
@@ -648,7 +599,7 @@ bool LocSet(const std::string& key, const std::string& value, std::string* err) 
         return false;
     }
     core::Log("loc.set %s (%zu bytes)", key.c_str(), value.size());
-    RefreshTextBoxes(key, !value.empty());
+    RefreshTextBoxes(key);
     return true;
 }
 

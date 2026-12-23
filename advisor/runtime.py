@@ -33,7 +33,7 @@ ALERT_ACTIVE_INTERVAL = 5
 LOG_INTERVAL = 1
 RETRY_SECONDS = 2
 STEP_SECONDS = 0.03
-HISTORY_ROUNDS = 4
+HISTORY_ROUNDS = 10
 ROUND_SEPARATOR = "§g————————————————————————§!"
 MAX_ASKED = 44
 MAX_SHOWN_ALERTS = 4
@@ -1221,7 +1221,7 @@ class Session:
         if not active:
             return ""
         icon, body = active[0]
-        prefix = "§Y紧急(%d)：§!" % len(active) if len(active) > 1 else "§Y紧急：§!"
+        prefix = "§Y【紧急(%d)】§!" % len(active) if len(active) > 1 else "§Y【紧急】§!"
         return prefix + self._render(icon, body, self.player)
 
     def _check_alerts(self):

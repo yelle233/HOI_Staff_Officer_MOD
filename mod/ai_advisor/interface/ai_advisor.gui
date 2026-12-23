@@ -27,26 +27,15 @@ guiTypes = {
 			alwaystransparent = yes
 		}
 
-		containerWindowType = {
-			name = "ai_advisor_alert_bubble"
-			position = { x = 100 y = -2 }
-			size = { width = 310 height = 35 }
-			background = {
-				name = "Background"
-				spriteType = "console_background"
-				alwaystransparent = yes
-			}
-
-			instantTextBoxType = {
-				name = "ai_advisor_alert_text"
-				position = { x = 10 y = 8 }
-				text = "AI_ADVISOR_ALERT_VIEW"
-				font = "hoi_16mbs"
-				maxWidth = 290
-				maxHeight = 20
-				format = left
-				alwaystransparent = yes
-			}
+		instantTextBoxType = {
+			name = "ai_advisor_alert_text"
+			position = { x = 102 y = 6 }
+			text = "AI_ADVISOR_ALERT_VIEW"
+			font = "hoi_16mbs"
+			maxWidth = 340
+			maxHeight = 22
+			format = left
+			alwaystransparent = yes
 		}
 	}
 
@@ -88,9 +77,6 @@ guiTypes = {
 				quadTextureSprite = "GFX_tiled_window_transparent"
 			}
 			clipping = yes
-			verticalScrollbar = "right_vertical_slider"
-			scroll_wheel_factor = 40
-			smooth_scrolling = yes
 
 			instantTextBoxType = {
 				name = "ai_advisor_log"
@@ -98,8 +84,9 @@ guiTypes = {
 				text = "AI_ADVISOR_LOG_VIEW"
 				font = "hoi_16mbs"
 				maxWidth = 370
-				maxHeight = 2000
+				maxHeight = 336
 				format = left
+				scrollbartype = "standardtext_slider"
 			}
 		}
 
