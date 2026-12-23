@@ -3,10 +3,10 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
-from functools import cached_property
 import operator
 from pathlib import Path
 import re
+import threading
 
 from .copilot.clausewitz import parse, Block
 from .copilot.errors import CopilotError
@@ -123,18 +123,50 @@ class _Rules:
                     node.owners.update(owners)
                     pending.extend(adjacent[key])
 
+        nodes = self.nodes
+        title_match = TITLE.match
         for path in sorted((game / "localisation/simp_chinese").glob("*.yml")):
             try:
                 with path.open(encoding="utf-8-sig", errors="replace") as lines:
                     for line in lines:
-                        match = TITLE.match(line)
-                        if match and match[1] in self.nodes and match[2].isprintable():
+                        if '"' not in line:
+                            continue
+                        match = title_match(line)
+                        if match and match[1] in nodes and match[2].isprintable():
                             self.names[match[1]] = match[2].strip()
             except OSError:
                 continue
 
     def _add(self, block, owners, costs, shared=False):
-        key = block.get("id")
+        key = None
+        cost = None
+        prereqs = []
+        excl = []
+        available = []
+        avail_total = 0
+        has_branch_or_bypass = False
+        for entry in block.entries():
+            ek = entry.key
+            val = entry.value
+            is_block = isinstance(val, Block)
+            if ek == "id":
+                if key is None and not is_block:
+                    key = val
+            elif ek == "cost":
+                if cost is None and not is_block:
+                    cost = val
+            elif ek == "prerequisite":
+                prereqs.append(val)
+            elif ek == "mutually_exclusive":
+                if is_block:
+                    excl.append(val)
+            elif ek == "available":
+                avail_total += 1
+                if is_block:
+                    available.append(val)
+            elif ek in ("allow_branch", "bypass"):
+                if is_block:
+                    has_branch_or_bypass = True
         if not isinstance(key, str) or not ID.fullmatch(key):
             return
         if key in self.nodes:
@@ -143,18 +175,16 @@ class _Rules:
         if not shared and not owners and (match := TAG.match(key)):
             owners = {match[1]}
         needs = []
-        for group in block.values("prerequisite"):
+        for group in prereqs:
             ids = group.values("focus") if isinstance(group, Block) else []
             needs.append(ids if all(isinstance(x, str) for x in ids) else [])
-        for group in block.blocks("mutually_exclusive"):
+        for group in excl:
             for other in group.values("focus"):
                 if isinstance(other, str):
                     self.conflicts[key].add(other)
                     self.conflicts[other].add(key)
-        available = block.blocks("available")
-        uncertain = (len(available) != len(block.values("available"))
-                     or block.block("allow_branch") is not None or block.block("bypass") is not None)
-        self.nodes[key] = _Focus(owners, shared, _days(block.get("cost"), costs), needs, available, uncertain)
+        uncertain = len(available) != avail_total or has_branch_or_bypass
+        self.nodes[key] = _Focus(owners, shared, _days(cost, costs), needs, available, uncertain)
 
     def match(self, question):
         keys = {key for key in re.findall(r"[A-Za-z0-9_]+", question) if key in self.nodes}
@@ -389,10 +419,21 @@ class FocusIndex:
     def __init__(self, game):
         self.game = Path(game)
         self._nav = None
+        self._lock = threading.Lock()
+        self._cached_rules = None
 
-    @cached_property
+    @property
     def _rules(self):
-        return _Rules(self.game)
+        rules = self._cached_rules
+        if rules is not None:
+            return rules
+        with self._lock:
+            if self._cached_rules is None:
+                self._cached_rules = _Rules(self.game)
+            return self._cached_rules
+
+    def warmup(self):
+        _ = self._rules
 
     @property
     def target(self):

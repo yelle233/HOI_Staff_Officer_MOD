@@ -1,10 +1,10 @@
 """Local command and government readings. Only static labels/rules survive a turn."""
 
 from dataclasses import dataclass
-from functools import cached_property
 from itertools import islice
 from pathlib import Path
 import re
+import threading
 
 from .answer import MAX_CELLS, clean, compact, private_text, width
 from .copilot.clausewitz import Block, parse
@@ -14,6 +14,7 @@ from .facts import TAG
 
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,127}")
 _TITLE = re.compile(r'\s*([A-Za-z_][A-Za-z_0-9]{0,127}):\d*\s*"([^"]{1,96})"\s*(?:#.*)?')
+_SAFE_CHARS = re.compile(r"[\w .·'’()-]+")
 _ECONOMY = {
     "civilian_economy": "民用经济", "low_economic_mobilisation": "前期动员",
     "partial_economic_mobilisation": "部分动员", "war_economy": "战时经济",
@@ -99,9 +100,11 @@ def _token(value):
 
 
 def _safe(value):
-    if (isinstance(value, str) and 0 < len(value) <= 96 and not private_text(value)
-            and re.fullmatch(r"[\w .·'’()-]+", value) and clean(value)):
-        return clean(value)
+    if (isinstance(value, str) and 0 < len(value) <= 96 and _SAFE_CHARS.fullmatch(value)
+            and not private_text(value)):
+        cleaned = clean(value)
+        if cleaned:
+            return cleaned
 
 
 def _short(text, limit=14):
@@ -142,6 +145,11 @@ class _Rules:
 
     def __init__(self, game):
         self.game = game
+        self._lock = threading.Lock()
+        self._titles = None
+        self._ideas = None
+        self._decisions = None
+        self._characters = None
 
     def _files(self, folder, suffix):
         directory = self.game / folder
@@ -162,10 +170,17 @@ class _Rules:
             except (OSError, UnicodeError):
                 continue
 
-    @cached_property
+    @property
     def titles(self):
-        return _unique((m[1], _safe(m[2])) for text in self._files("localisation/simp_chinese", "yml")
-                       for line in text.splitlines() if (m := _TITLE.fullmatch(line)))
+        if self._titles is not None:
+            return self._titles
+        with self._lock:
+            if self._titles is None:
+                title_match = _TITLE.fullmatch
+                self._titles = _unique(
+                    (m[1], _safe(m[2])) for text in self._files("localisation/simp_chinese", "yml")
+                    for line in text.splitlines() if '"' in line and (m := title_match(line)))
+            return self._titles
 
     def _definitions(self, kind):
         for text in self._files("common/" + kind, "txt"):
@@ -191,17 +206,38 @@ class _Rules:
             except CopilotError:
                 continue
 
-    @cached_property
+    @property
     def ideas(self):
-        return _unique(self._definitions("ideas"))
+        if self._ideas is not None:
+            return self._ideas
+        with self._lock:
+            if self._ideas is None:
+                self._ideas = _unique(self._definitions("ideas"))
+            return self._ideas
 
-    @cached_property
+    @property
     def decisions(self):
-        return _unique(self._definitions("decisions"))
+        if self._decisions is not None:
+            return self._decisions
+        with self._lock:
+            if self._decisions is None:
+                self._decisions = _unique(self._definitions("decisions"))
+            return self._decisions
 
-    @cached_property
+    @property
     def characters(self):
-        return _unique(self._definitions("characters"))
+        if self._characters is not None:
+            return self._characters
+        with self._lock:
+            if self._characters is None:
+                self._characters = _unique(self._definitions("characters"))
+            return self._characters
+
+    def warmup(self):
+        _ = self.titles
+        _ = self.ideas
+        _ = self.decisions
+        _ = self.characters
 
     def title(self, key, sources):
         if key in self.titles:

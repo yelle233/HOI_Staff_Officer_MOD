@@ -678,10 +678,14 @@ def test_truncated_log_at_same_marker_resets_session(tmp_path):
 def test_ordinary_log_append_keeps_session(tmp_path):
     ctx = make(tmp_path, log=SINGLE)
     ask(ctx, "第一问")
+    assert runtime.ROUND_SEPARATOR not in ctx.client.last_log()
     ctx.log_path.write_text(SINGLE + "more output\n", encoding="utf-8")
     ask(ctx, "第二问")
-    assert "你：第一问" in ctx.client.last_log()
-    assert "你：第二问" in ctx.client.last_log()
+    shown = ctx.client.last_log()
+    assert "你：第一问" in shown
+    assert "你：第二问" in shown
+    assert shown.count(runtime.ROUND_SEPARATOR) == 1
+    assert shown.index("你：第二问") < shown.index(runtime.ROUND_SEPARATOR) < shown.index("你：第一问")
 
 
 def test_collect_icons_oserror_falls_back_to_no_icons(tmp_path, monkeypatch):

@@ -68,6 +68,7 @@ def test_load_patterns_reads_real_table():
     assert list(pats) == [
         "loc_loader", "localize", "tag_parse", "country_by_id", "tag_name",
         "writer_ctor", "mem_file", "box_insert", "box_set", "box_dtor", "box_dtor_old",
+        "itb_set_text", "itb_dtor", "itb_del_dtor",
     ]
     assert pats["tag_parse"] == "48 8B 13 48 83 C2 20 48 8D 4D ?? E8 ?? ?? ?? ?? 8B 08 E9"
 

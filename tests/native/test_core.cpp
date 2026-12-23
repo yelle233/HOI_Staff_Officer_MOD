@@ -72,9 +72,10 @@ int main() {
         uint8_t fwd[8] = {0x8B, 0x05, 0x08, 0x00, 0x00, 0x00};
         CHECK(core::Rel32(fwd + 2, 0, 4) == fwd + 2 + 4 + 8);
     }
-    CHECK(core::PatternCount() == 11);
+    CHECK(core::PatternCount() == 14);
     CHECK(std::strcmp(core::PatternName(0), "loc_loader") == 0);
     CHECK(std::strcmp(core::PatternName(10), "box_dtor_old") == 0);
+    CHECK(std::strcmp(core::PatternName(13), "itb_del_dtor") == 0);
     CHECK(core::Find("no_such_pattern") == nullptr);
     CHECK(core::FoundRva("no_such_pattern") == -1);
     {

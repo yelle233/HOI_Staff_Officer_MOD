@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -19,14 +20,15 @@ from .guide import Alerts, diagnose
 from .observation import Observation, battle_lines, battle_topic, observe
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
-from .transport import chat
+from .transport import chat, warmup_tls
 
 PLUGIN_VERSION = "0.2.0"
 ALERT_INTERVAL = 60
 LOG_INTERVAL = 1
 RETRY_SECONDS = 2
-STEP_SECONDS = 0.1
+STEP_SECONDS = 0.03
 HISTORY_ROUNDS = 4
+ROUND_SEPARATOR = "§g————————————————————————§!"
 MAX_ASKED = 44
 MAX_SHOWN_ALERTS = 4
 ALERTS_SHOWN_FIRST = 3
@@ -847,9 +849,34 @@ class Session:
         if self._probe("loc.set", key, data) is not None:
             self.written[key] = text
 
+    def warmup(self):
+        """Preload static focus/council rules and TLS certs in background so first replies are instant."""
+        focus = self.focus
+        desk = self.desk
+
+        def _work():
+            try:
+                warmup_tls()
+            except Exception:
+                pass
+            if focus is not None and hasattr(focus, "warmup"):
+                try:
+                    focus.warmup()
+                except Exception:
+                    pass
+            if desk is not None and hasattr(desk, "council") and hasattr(desk.council.rules, "warmup"):
+                try:
+                    desk.council.rules.warmup()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_work, name="advisor-warmup", daemon=True).start()
+
     def _write_log(self):
         parts = list(self.notice)
-        for asked, answers in self.history:
+        for index, (asked, answers) in enumerate(self.history):
+            if index > 0:
+                parts.append(ROUND_SEPARATOR)
             parts.append("你：" + asked)
             parts.extend(answers)
         self._write(KEY_LOG, "\\n".join(parts))
@@ -909,6 +936,7 @@ def run():
                     time.sleep(RETRY_SECONDS)
                     continue
                 say("已连接游戏，可以在面板里提问。")
+                session.warmup()
                 while True:
                     session.step()
                     time.sleep(STEP_SECONDS)

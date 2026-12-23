@@ -23,6 +23,9 @@ using LocalizeFn = MsvcString*(__fastcall*)(MsvcString* out, const char* key, vo
 using EbInsertFn = void(__fastcall*)(void* buffer, void* text);
 using EbSetTextFn = void(__fastcall*)(void* buffer, const char* utf8);
 using EbDtorFn = void*(__fastcall*)(void* box, unsigned flags);
+using ItbSetTextFn = void(__fastcall*)(void* box, MsvcString* text);
+using ItbDtorFn = void(__fastcall*)(void* box);
+using ItbDelDtorFn = void*(__fastcall*)(void* box, unsigned flags);
 
 // CEditBox keeps its text buffer as a subobject at +0x80; the buffer holds a std::u32string at +0x30
 // (size at +0x40, capacity at +0x48, inline when capacity <= 3).
@@ -41,6 +44,16 @@ const size_t kMaxBoxChars = 65536;
 const char kLocPrefix[] = "AI_ADVISOR_";
 const char kInputBox[] = "ai_advisor_input";
 const char* const kWritableKeys[] = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE"};
+struct TextTarget {
+    const char* widget;
+    const char* key;
+};
+const TextTarget kTextTargets[] = {
+    {"ai_advisor_log", "AI_ADVISOR_LOG"},
+    {"ai_advisor_status", "AI_ADVISOR_STATUS"},
+    {"ai_advisor_title", "AI_ADVISOR_TITLE"},
+    {"ai_advisor_toggle_label", "AI_ADVISOR_TITLE"},
+};
 const size_t kMaxSubmitQueue = 8;
 const size_t kMaxSubmitBytes = 1024;
 const size_t kMaxLocValueBytes = 64 * 1024;
@@ -58,12 +71,24 @@ EbDtorFn g_ebDtor, o_ebDtor;
 void* g_editBoxVt;
 bool g_boxReady;
 
+ItbSetTextFn o_itbSetText;
+ItbDtorFn o_itbDtor;
+ItbDelDtorFn o_itbDelDtor;
+void* g_itbVt;
+bool g_itbReady;
+
 struct TrackedBox {
     void* box = nullptr;
     std::string text;
 };
+struct TrackedTextBox {
+    void* box = nullptr;
+    const char* widget = nullptr;
+    const char* key = nullptr;
+};
 std::recursive_mutex g_lock;
 std::vector<std::pair<std::string, TrackedBox>> g_boxes;
+std::vector<TrackedTextBox> g_textBoxes;
 std::vector<std::pair<std::string, std::string>> g_submits;
 
 core::SubmitGate g_submitGate;
@@ -157,18 +182,40 @@ void CallCopy(void* p) {
 
 struct BoxName {
     void* box;
+    void* expectedVt;
     char name[128];
     bool ok;
 };
 void CallBoxName(void* p) {
     auto* r = static_cast<BoxName*>(p);
-    if (*(void**)r->box != g_editBoxVt) return;
+    if (!r->box || *(void**)r->box != r->expectedVt) return;
     auto getName = (const MsvcString*(__fastcall*)(void*))(*(void***)r->box)[kVtableNameSlot / 8];
     if (!core::InText((void*)getName)) return;
     const MsvcString* s = getName(r->box);
     if (!s || s->size == 0 || s->size >= sizeof r->name) return;
     memcpy(r->name, s->cap > 15 ? s->ptr : s->buf, s->size);
     r->name[s->size] = 0;
+    r->ok = true;
+}
+
+struct TextBoxRefresh {
+    void* box;
+    const char* widget;
+    const char* key;
+    bool ok;
+};
+void CallTextBoxRefresh(void* p) {
+    auto* r = static_cast<TextBoxRefresh*>(p);
+    if (!r->box || *(void**)r->box != g_itbVt) return;
+    auto getName = (const MsvcString*(__fastcall*)(void*))(*(void***)r->box)[kVtableNameSlot / 8];
+    if (!core::InText((void*)getName)) return;
+    const MsvcString* name = getName(r->box);
+    if (!name || name->size == 0 || name->size >= 128) return;
+    const char* ptr = name->cap > 15 ? name->ptr : name->buf;
+    if (name->size != strlen(r->widget) || memcmp(ptr, r->widget, name->size) != 0) return;
+    MsvcString localized = {};
+    g_localize(&localized, r->key, nullptr, 0);
+    o_itbSetText(r->box, &localized);
     r->ok = true;
 }
 
@@ -245,7 +292,7 @@ TrackedBox* FindBox(const std::string& name) {
 void __fastcall hk_ebInsert(void* buffer, void* text) {
     o_ebInsert(buffer, text);
     void* box = (uint8_t*)buffer - kEbBufferOffset;
-    BoxName bn{box, {}, false};
+    BoxName bn{box, g_editBoxVt, {}, false};
     if (!Guard(CallBoxName, &bn, "reading a text box name") || !bn.ok || strcmp(bn.name, kInputBox) != 0) {
         g_submitGate.Cancel();
         return;
@@ -280,6 +327,68 @@ void* __fastcall hk_ebDtor(void* box, unsigned flags) {
         }
     }
     return o_ebDtor(box, flags);
+}
+
+const TextTarget* MatchTextTarget(const char* name) {
+    for (const auto& t : kTextTargets)
+        if (strcmp(name, t.widget) == 0) return &t;
+    return nullptr;
+}
+
+void UntrackTextBox(void* box) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    for (size_t i = 0; i < g_textBoxes.size();) {
+        if (g_textBoxes[i].box == box) {
+            g_textBoxes.erase(g_textBoxes.begin() + i);
+        } else {
+            i++;
+        }
+    }
+}
+
+void __fastcall hk_itbSetText(void* box, MsvcString* text) {
+    o_itbSetText(box, text);
+    if (!box || !g_itbVt) return;
+    BoxName bn{box, g_itbVt, {}, false};
+    if (!Guard(CallBoxName, &bn, "reading an instant text box name") || !bn.ok) return;
+    const TextTarget* target = MatchTextTarget(bn.name);
+    if (!target) return;
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    for (auto& e : g_textBoxes) {
+        if (e.box == box) {
+            e.widget = target->widget;
+            e.key = target->key;
+            return;
+        }
+    }
+    g_textBoxes.push_back({box, target->widget, target->key});
+    core::Log("textbox: tracking \"%s\" -> %s", target->widget, target->key);
+}
+
+void __fastcall hk_itbDtor(void* box) {
+    UntrackTextBox(box);
+    o_itbDtor(box);
+}
+
+void* __fastcall hk_itbDelDtor(void* box, unsigned flags) {
+    UntrackTextBox(box);
+    return o_itbDelDtor(box, flags);
+}
+
+void RefreshTextBoxes(const std::string& key) {
+    if (!g_itbReady || !g_localizeReady) return;
+    std::vector<TrackedTextBox> targets;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_lock);
+        for (const auto& e : g_textBoxes)
+            if (e.box && key == e.key) targets.push_back(e);
+    }
+    for (const auto& t : targets) {
+        TextBoxRefresh req{t.box, t.widget, t.key, false};
+        if (!Guard(CallTextBoxRefresh, &req, "refreshing an instant text box") || !req.ok) {
+            UntrackTextBox(t.box);
+        }
+    }
 }
 
 LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp) {
@@ -361,6 +470,29 @@ bool Init() {
     } else {
         core::Log("editbox: patterns missing; text boxes disabled");
     }
+
+    uint8_t* itbSet = core::Find("itb_set_text");
+    uint8_t* itbDtor = core::Find("itb_dtor");
+    uint8_t* itbDelDtor = core::Find("itb_del_dtor");
+    if (itbSet && itbDtor && itbDelDtor) {
+        EditScan is{};
+        DWORD code = 0;
+        auto job = [&] { is.vtable = core::Rel32(itbDtor + 9, 3, 7); };
+        if (core::Guarded(job, &code) && is.vtable) {
+            g_itbVt = is.vtable;
+            g_itbReady =
+                MH_CreateHook((void*)itbSet, reinterpret_cast<void*>(&hk_itbSetText), (void**)&o_itbSetText) == MH_OK &&
+                MH_CreateHook((void*)itbDtor, reinterpret_cast<void*>(&hk_itbDtor), (void**)&o_itbDtor) == MH_OK &&
+                MH_CreateHook((void*)itbDelDtor, reinterpret_cast<void*>(&hk_itbDelDtor), (void**)&o_itbDelDtor) == MH_OK &&
+                MH_EnableHook((void*)itbSet) == MH_OK && MH_EnableHook((void*)itbDtor) == MH_OK &&
+                MH_EnableHook((void*)itbDelDtor) == MH_OK;
+            core::Log(g_itbReady ? "textbox live refresh hooks on" : "textbox live refresh hooks FAILED");
+        } else {
+            core::Log("textbox: reading the vtable raised exception %#lx", (unsigned long)code);
+        }
+    } else {
+        core::Log("textbox: patterns missing; paused live refresh disabled");
+    }
     return g_locReady && g_boxReady;
 }
 
@@ -403,6 +535,7 @@ bool LocSet(const std::string& key, const std::string& value, std::string* err) 
         return false;
     }
     core::Log("loc.set %s (%zu bytes)", key.c_str(), value.size());
+    RefreshTextBoxes(key);
     return true;
 }
 

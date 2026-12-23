@@ -2,9 +2,11 @@
 
 import json
 import re
-from contextlib import closing
+import select
+import ssl
+import threading
 from dataclasses import dataclass
-from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
+from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead, RemoteDisconnected
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -12,6 +14,66 @@ from urllib.parse import urlsplit
 TIMEOUT = 20
 MAX_RESPONSE = 1 << 20
 CHAT_PATH = "/chat/completions"
+
+_POOL_LOCK = threading.Lock()
+_SSL_CONTEXT = None
+_CONN_POOL: dict[tuple[str, str], HTTPConnection] = {}
+
+
+def _ssl_context():
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is None:
+        with _POOL_LOCK:
+            if _SSL_CONTEXT is None:
+                _SSL_CONTEXT = ssl.create_default_context()
+    return _SSL_CONTEXT
+
+
+def _socket_alive(client) -> bool:
+    sock = getattr(client, "sock", None)
+    if sock is None:
+        return False
+    try:
+        readable, _, _ = select.select([sock], [], [], 0.0)
+        return not readable
+    except (OSError, ValueError):
+        return False
+
+
+def _checkout(scheme: str, netloc: str, timeout: float) -> tuple[HTTPConnection, bool]:
+    key = (scheme, netloc)
+    with _POOL_LOCK:
+        client = _CONN_POOL.pop(key, None)
+    if client is not None:
+        if _socket_alive(client):
+            client.timeout = timeout
+            if client.sock is not None:
+                client.sock.settimeout(timeout)
+            return client, True
+        try:
+            client.close()
+        except OSError:
+            pass
+    if scheme == "https":
+        return HTTPSConnection(netloc, timeout=timeout, context=_ssl_context()), False
+    return HTTPConnection(netloc, timeout=timeout), False
+
+
+def _checkin(scheme: str, netloc: str, client: HTTPConnection):
+    key = (scheme, netloc)
+    with _POOL_LOCK:
+        old = _CONN_POOL.get(key)
+        _CONN_POOL[key] = client
+    if old is not None and old is not client:
+        try:
+            old.close()
+        except OSError:
+            pass
+
+
+def warmup_tls():
+    """Preload system CA certificates once so the first HTTPS chat avoids a Windows store scan."""
+    _ssl_context()
 
 
 @dataclass(frozen=True)
@@ -130,27 +192,52 @@ def chat(profile: Profile, key: str, messages: list[dict]) -> str:
         payload = json.dumps({"model": profile.model, "messages": messages}).encode("utf-8")
     except (TypeError, ValueError, RecursionError):
         raise ModelError("config") from None
-    connection = HTTPSConnection if url.scheme == "https" else HTTPConnection
+    # Keep the IPv6 brackets: without them http.client treats ::1 as host ":" port 1.
+    client, from_pool = _checkout(url.scheme, url.netloc, TIMEOUT)
+    reusable = False
     try:
-        # Keep the IPv6 brackets: without them http.client treats ::1 as host ":" port 1.
-        with closing(connection(url.netloc, timeout=TIMEOUT)) as client:
+        try:
             client.request("POST", url.path + CHAT_PATH, payload, headers)
-            with client.getresponse() as response:
-                if 300 <= response.status < 400:
-                    raise ModelError("provider")
-                expected = response.length
-                if expected is not None and expected > MAX_RESPONSE:
-                    raise ModelError("malformed")
-                body = response.read(MAX_RESPONSE + 1)
-                if len(body) > MAX_RESPONSE or (expected is not None and len(body) != expected):
-                    raise ModelError("malformed")
-                if not 200 <= response.status < 300:
-                    detail = response.reason + " " + body.decode("utf-8", "replace")
-                    raise _provider_error(response.status, detail)
-                return _answer(body)
+            response = client.getresponse()
+        except (RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            if not from_pool:
+                raise
+            try:
+                client.close()
+            except OSError:
+                pass
+            if url.scheme == "https":
+                client = HTTPSConnection(url.netloc, timeout=TIMEOUT, context=_ssl_context())
+            else:
+                client = HTTPConnection(url.netloc, timeout=TIMEOUT)
+            from_pool = False
+            client.request("POST", url.path + CHAT_PATH, payload, headers)
+            response = client.getresponse()
+        with response:
+            if 300 <= response.status < 400:
+                raise ModelError("provider")
+            expected = response.length
+            if expected is not None and expected > MAX_RESPONSE:
+                raise ModelError("malformed")
+            body = response.read(MAX_RESPONSE + 1)
+            if len(body) > MAX_RESPONSE or (expected is not None and len(body) != expected):
+                raise ModelError("malformed")
+            if not 200 <= response.status < 300:
+                detail = response.reason + " " + body.decode("utf-8", "replace")
+                raise _provider_error(response.status, detail)
+            reusable = response.version == 11 and not response.will_close
+            return _answer(body)
     except TimeoutError:
         raise ModelError("timeout") from None
     except IncompleteRead:
         raise ModelError("malformed") from None
     except (HTTPException, OSError):
         raise ModelError("network") from None
+    finally:
+        if reusable:
+            _checkin(url.scheme, url.netloc, client)
+        else:
+            try:
+                client.close()
+            except OSError:
+                pass
