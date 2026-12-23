@@ -216,3 +216,43 @@ def test_panel_sits_above_toggle_and_does_not_overlap():
 def test_rect_measures_from_the_anchor_corner_with_y_down():
     assert rect("containerWindowType = {\n orientation = LOWER_LEFT\n position = { x = 10 y = -80 }\n size = { width = 94 height = 31 }\n}") == (10, 640, 104, 671)
     assert rect("containerWindowType = {\n orientation = UPPER_RIGHT\n position = { x = -110 y = 10 }\n size = { width = 94 height = 31 }\n}") == (1170, 10, 1264, 41)
+
+
+# Vanilla HOI4 core.gfx corneredTileSpriteType borderSize values (min rendered size is 2*border).
+VANILLA_TILE_BORDERS = {
+    "GFX_tiled_window_2b_border": (64, 64),
+    "GFX_tiled_window_1b_border": (64, 64),
+    "GFX_tiled_window_thin_border": (64, 64),
+    "GFX_tiled_window_thin_border2": (64, 64),
+    "GFX_tiled_window_transparent": (1, 1),
+    "console_background": (8, 8),
+    "GFX_mini_bg": (12, 12),
+    "GFX_tiled_generic_bg_1": (14, 14),
+}
+
+
+def test_tiled_backgrounds_fit_within_their_containers():
+    text = GUI.read_text(encoding="utf-8")
+    for _, container in blocks_of(text, "containerWindowType"):
+        nested = [container.find(k, 1) for k in ("buttonType", "instantTextBoxType", "containerWindowType", "editBoxType")]
+        nested = [i for i in nested if i > 0]
+        header = container[: min(nested)] if nested else container
+        size = re.search(r"size\s*=\s*\{\s*width\s*=\s*(\d+)\s*height\s*=\s*(\d+)", header)
+        bg = re.search(r"background\s*=\s*\{[^}]*(?:quadTextureSprite|spriteType)\s*=\s*\"([^\"]+)\"", header, re.S)
+        if not (size and bg):
+            continue
+        w, h = map(int, size.groups())
+        sprite = bg.group(1)
+        assert sprite in VANILLA_TILE_BORDERS, f"unknown tiled sprite {sprite}"
+        bx, by = VANILLA_TILE_BORDERS[sprite]
+        assert w >= 2 * bx and h >= 2 * by, f"{sprite} needs at least {2 * bx}x{2 * by}, container is {w}x{h}"
+
+
+def test_log_text_does_not_overlap_right_scrollbar():
+    text = GUI.read_text(encoding="utf-8")
+    container = block(text, 'name = "ai_advisor_log_container"')
+    w = int(re.search(r"size\s*=\s*\{\s*width\s*=\s*(\d+)", container).group(1))
+    log = block(text, 'name = "ai_advisor_log"')
+    max_w = int(re.search(r"maxWidth\s*=\s*(\d+)", log).group(1))
+    # right_vertical_slider in vanilla core.gui is width 18 at x = -5 (origo upper_right) -> 23px from right edge.
+    assert max_w <= w - 23

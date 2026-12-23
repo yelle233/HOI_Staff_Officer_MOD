@@ -25,7 +25,7 @@ guiTypes = {
 
 		background = {
 			name = "Background"
-			quadTextureSprite = "GFX_tiled_window_2b_border"
+			quadTextureSprite = "GFX_tiled_window_thin_border"
 		}
 
 		instantTextBoxType = {
@@ -48,7 +48,7 @@ guiTypes = {
 		containerWindowType = {
 			name = "ai_advisor_log_container"
 			position = { x = 16 y = 44 }
-			size = { width = 388 height = 340 }
+			size = { width = 394 height = 340 }
 			background = {
 				name = "Background"
 				quadTextureSprite = "GFX_tiled_window_transparent"
@@ -84,7 +84,8 @@ guiTypes = {
 			size = { width = 388 height = 34 }
 			background = {
 				name = "Background"
-				quadTextureSprite = "GFX_tiled_window_1b_border"
+				spriteType = "console_background"
+				alwaystransparent = yes
 			}
 
 			editBoxType = {
