@@ -156,9 +156,17 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## 4. Python 3.12.10 嵌入版（PSF License）
 
 - 来源：https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
-- 用途：打包到测试包的 `python/` 目录，只使用标准库。Python 的许可文本随嵌入版附带（`python/LICENSE.txt`）。
+- 用途：打包到发行包和开发测试包的 `python/` 目录，只使用标准库。Python 的许可文本随嵌入版附带（`python/LICENSE.txt`）。
 
-## 5. 仅参考、未复制的项目
+## 5. HOI4 Co-Pilot（AGPL-3.0-only）
+
+Copyright (c) 2026 nord1618
+
+- 来源：https://github.com/nord1618/hoi4-copilot ，提交 d7d395d98acecf87a157424738387f1acefa8a7e
+- 位置：仅将 `src/hoi4_copilot/` 中的 `clausewitz.py` 和 `errors.py` 原样复制到 `advisor/copilot/`，用于解析本国数据和游戏规则。
+- 许可：GNU Affero General Public License v3.0，全文见本仓库的 [LICENSE](LICENSE)。
+
+## 6. 仅参考、未复制的项目
 
 下列项目只用于了解界面语法和游戏行为，未复制任何代码或素材：
 

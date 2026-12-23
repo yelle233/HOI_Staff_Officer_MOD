@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Steps use checkbox (`- [ ]`) syntax for tracking. Implement task-by-task, one commit per task.
 
-**Goal:** 做一个能在 Windows 上双击运行的测试包，验证设计文档第 8 节的 T1 至 T4，并取回 T5 所需的数据。
+**Goal:** 用 Windows 开发诊断工具验证面板输入与回显、图标、本国读取性能和联机稳定性（T1 至 T4）。这是旧版开发测试包，不随正式版发布。
 
 **Architecture:** 模组提供面板和输入框；`xinput1_3.dll` 插件读输入、改文字、只读地取国家数据，通过命名管道通信；`probe.py`（随包附带的嵌入式 Python）驱动测试并生成报告。插件从 hoi4-bridge（MIT）移植所需的四个模块，不移植控制台、脚本和下命令的部分。
 
@@ -12,6 +12,7 @@
 
 - 目标：Windows，Steam 版 HOI4 1.20.2.1，DirectX 11。
 - 插件不发送任何游戏命令，不调用控制台，不执行游戏脚本，不修改对局状态。
+- 所有模式下只诊断玩家本国的读取耗时和 UTF-8 字节数。提问仅在面板回显；事件、报告文件及压缩包均不保存提问原文、本国数据原文、游戏或插件日志、原始异常消息。不要求玩家发送游戏程序、日志或存档。
 - 不包含任何 Paradox 的文件或素材。
 - 插件内的异常不能让游戏崩溃：所有进入游戏代码的调用都必须经过 `Guarded()`。
 - 管道名：`\\.\pipe\hoi4_ai_advisor`。
@@ -38,7 +39,7 @@ plugin/
   src/patterns.inc              特征码表，C++ 和 Python 共用
   src/core.{h,cpp}              日志、镜像范围、特征码搜索、Guarded
   src/text.{h,cpp}              输入框和文字更新
-  src/data.{h,cpp}              国家数据、整局数据探测
+  src/data.{h,cpp}              玩家本国读取与计时
   src/server.{h,cpp}            命令分发、帧队列、管道
   src/main.cpp                  DllMain、Present 挂接、回车识别、输入法
 probe/
@@ -64,8 +65,7 @@ tests/
 | `box.clear\x1fNAME` | 空 |
 | `submit.poll\x1fNAME` | 有提交时返回文字并清空输入框；没有返回 `ERR\x1fempty` |
 | `player` | 玩家国家代码 |
-| `country\x1fTAG` | `耗时毫秒\x1f存档格式文本` |
-| `world` | JSON：`class, slots[], attempted, ok, ms, size, error`；成功时文本写入请求第二个字段给出的文件路径 |
+| `country\x1fTAG` | 仅限玩家本国；在内存中处理回复，只保留耗时（毫秒）和 UTF-8 字节数 |
 
 ---
 
@@ -163,13 +163,11 @@ namespace data {
 bool Init();
 bool Player(std::string* tag, std::string* err);
 bool Country(const std::string& tag, std::string* out, double* ms, std::string* err);
-bool World(const std::wstring& path, std::string* json, std::string* err);
 }
 ```
 
-- [ ] **Step 1:** 移植 `ScanData`、`RawCountryByTag`、`RawWriteObject`、`RawPlayerTag`、`DumpCountry`。计时只包含游戏写入函数本身。`Country` 在测试包里只允许读取玩家自己的国家，其他国家返回 `ERR\x1fnot allowed`。
-- [ ] **Step 2:** `World`：对 `*g_gamestate` 用 MSVC RTTI（虚表前 8 字节的 CompleteObjectLocator，签名必须为 1）读类名，记录前 32 个虚表槽的 RVA。仅当第 1 个槽与国家对象的第 1 个槽相同时，才调用第 2 个槽尝试整局写出；否则 `attempted=false`。
-- [ ] **Step 3:** 编译通过，Wine 下 `player`、`country`、`world` 都返回 `ERR`。提交。
+- [ ] **Step 1:** `Country` 只允许读取玩家自己的国家，其他国家返回 `ERR\x1fnot allowed`。在内存中处理本国数据，计时只包含游戏写入函数本身，不写入文件。
+- [ ] **Step 2:** 编译通过，Wine 测试宿主下 `player`、`country` 都返回 `ERR`。提交。
 
 ### Task 5: 测试用模组
 
@@ -200,14 +198,14 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
 - `probe.sanitize(text: str) -> str`：去掉 `$ [ ] § £ @ " \` 和控制字符。
 - `probe.render(question, lines, icons) -> str`：每行 `£图标 文字`，用 `\n` 连接，不超过 4 行。
 
-- [ ] **Step 1:** 为以上纯函数和假管道写失败的测试，包括：注入 `[ROOT.GetName]` 被清除；图标缺失时该行仍显示文字；日志中先单人后多人时返回 True；没有记录时返回 None；`uninstall` 不删除其他文件。
+- [ ] **Step 1:** 为以上纯函数和假管道写失败的测试，包括：注入 `[ROOT.GetName]` 被清除；图标缺失时该行仍显示文字；日志中先单人后多人时返回 True；没有记录时返回 None；`uninstall` 不删除其他文件。用不同的测试标记验证面板能回显提问，但在事件、每个报告文件和每个压缩包成员中均找不到私密内容。
 - [ ] **Step 2:** 实现。流程：
   1. 等待管道，读取 `status`，写入 `report/status.json`。
   2. 从 `status.exe` 得到游戏目录，收集图标，写入 `report/icons.json`。
   3. 读 `loc.hex AI_ADVISOR_ENCODING` 判断编码；判断不出时按 utf-8 继续，并记入报告。
   4. 向面板写入欢迎语、国旗和全部选中图标的样例。
-  5. 每 100 毫秒 `submit.poll`。收到文字后，面板显示该文字和 4 行带图标的示例回答，并执行一次 `country`（写入 `report/country.txt`，记录耗时）。首次提交时再执行一次 `world`；多人模式下跳过 `world`。
-  6. 退出时生成 `report/summary.txt` 和 `report.zip`。报告不包含 API Key、完整用户名路径（用 `~` 代替用户目录）。
+  5. 每 100 毫秒 `submit.poll`。收到提问后，在面板回显并显示 4 行带图标的示例回答。每次重新确认玩家国家并调用 `country`，只统计有效的毫秒数和 UTF-8 字节数，忽略格式错误的结果。
+  6. 每次提问和退出时更新摘要和诊断压缩包。摘要用序号和时间标识每次提问，另列面板写入结果和读取指标。游戏日志只提取 `Launching SINGLEPLAYER-game`、`Launching MULTIPLAYER-game` 两种固定标记，不附带行内其他文字；不收集插件日志。报告不包含 API Key、完整用户名路径（用 `~` 代替用户目录）。
 - [ ] **Step 3:** `安装.bat`：定位 Steam 库中的游戏目录（注册表 `SteamPath` 加 `libraryfolders.vdf`，查找应用 394360），找不到时让用户粘贴路径；目标处已有 `xinput1_3.dll` 且不是本插件时停止并说明，不覆盖；`version.dll`、`winhttp.dll`、`winmm.dll` 等其他插件完全不动。`卸载.bat` 只删除本插件文件和本模组。游戏运行时两者都拒绝执行。
 - [ ] **Step 4:** 测试通过，提交。
 
@@ -224,6 +222,6 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
 
 | 编号 | 操作 | 需要反馈 |
 |---|---|---|
-| T1 | 开单人局，打开面板，用中文输入法提问 | 能否看到候选框；面板是否显示提问和图标；截图 |
-| T2、T3 | 提问后自动执行 | `report.zip` |
+| T1 | 开单人局，打开面板，用中文输入法提问 | 能否看到候选框；面板是否显示提问和图标 |
+| T2、T3 | 提问后自动执行 | 核对后的本次诊断报告 |
 | T4 | 两台电脑联机一个游戏年，都启用模组，只有一方装插件 | 是否失步或被移出 |

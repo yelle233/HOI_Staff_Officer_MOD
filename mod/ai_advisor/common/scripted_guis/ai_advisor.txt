@@ -4,13 +4,8 @@ scripted_gui = {
 		window_name = "ai_advisor_toggle_window"
 		ai_enabled = { always = no }
 
-		triggers = {
-			ai_advisor_toggle_visible = {
-				is_ironman = no
-			}
-			ai_advisor_ironman_visible = {
-				is_ironman = yes
-			}
+		visible = {
+			is_ironman = no
 		}
 
 		effects = {

@@ -1,8 +1,12 @@
 import ctypes
+import os
 import re
-import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 GAME_APP_ID = "394360"
@@ -10,11 +14,21 @@ GAME_EXE = "hoi4.exe"
 GAME_FOLDER = "Hearts of Iron IV"
 MARKER = "HOI4 Staff Officer"
 MOD_TITLE = "随军参谋"
+RELEASE_TITLE = MOD_TITLE + "（Staff Officer）"
+PROBE_TITLE = MOD_TITLE + "（第 0 步测试包）"
 PLUGIN_DLL = "xinput1_3.dll"
 PLUGIN_LOG = "hoi4_ai_advisor.log"
 MOD_DIR = "ai_advisor"
 MOD_FILE = "ai_advisor.mod"
 MOD_PATH_LINE = 'path="mod/ai_advisor"'
+MOD_FILES = {
+    "descriptor.mod",
+    "interface/ai_advisor.gui",
+    "common/scripted_guis/ai_advisor.txt",
+    "localisation/english/ai_advisor_l_english.yml",
+    "localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
+}
+MOD_FOLDERS = {p.as_posix() for name in MOD_FILES for p in Path(name).parents}
 CREATE_NO_WINDOW = 0x08000000
 FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 
@@ -54,12 +68,17 @@ def user_dir(documents):
 
 
 def is_ours_bytes(data):
-    return MARKER.encode("utf-16-le") in data or MARKER.encode("ascii") in data
+    return data.startswith(b"MZ") and any(
+        (MARKER + suffix + "\0").encode("utf-16-le") in data
+        for suffix in (" probe plugin", " plugin")
+    )
 
 
 def plugin_is_ours(path):
-    path = Path(path)
-    return path.is_file() and is_ours_bytes(path.read_bytes())
+    try:
+        return is_ours_bytes(_read_file(Path(path)) or b"")
+    except Refused:
+        return False
 
 
 def steam_root():
@@ -113,92 +132,232 @@ def _tasklist():
     result = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq " + GAME_EXE, "/NH"],
         capture_output=True,
-        text=True,
         creationflags=CREATE_NO_WINDOW,
+        check=True,
+        timeout=10,
     )
-    return result.stdout
+    return result.stdout.decode("ascii", "replace")
 
 
 def game_running(list_processes=_tasklist):
     try:
         output = list_processes()
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return not output.strip() or GAME_EXE in output.lower()
+
+
+def _refuse(path):
+    raise Refused("无法确认文件归属或路径不安全：%s。已停止，未做任何修改。" % path)
+
+
+def _exists(path, *, directory=False):
+    """Only accept ordinary files/directories, including for dangling links."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         return False
-    return GAME_EXE in output.lower()
+    if path.is_junction() or stat.S_ISLNK(info.st_mode):
+        _refuse(path)
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            _refuse(path)
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        _refuse(path)
+    return True
+
+
+def _check_parents(path):
+    for parent in reversed(path.parents):
+        _exists(parent, directory=True)
+
+
+def _read_file(path):
+    _check_parents(path)
+    return path.read_bytes() if _exists(path) else None
+
+
+def _title(path, data, *, launcher=False):
+    try:
+        lines = data.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        _refuse(path)
+    fields = {"name": [], "path": [], "archive": []}
+    for line in lines:
+        key, _, value = line.partition("#")[0].partition("=")
+        key = key.strip().lower()
+        if key in fields:
+            fields[key].append(value.strip())
+    expected_path = [MOD_PATH_LINE.partition("=")[2]] if launcher else []
+    if fields["archive"] or fields["path"] != expected_path:
+        _refuse(path)
+    for title in (PROBE_TITLE, RELEASE_TITLE):
+        if fields["name"] == ['"%s"' % title]:
+            return title
+    _refuse(path)
+
+
+def _read_mod(root):
+    """Validate every entry before descending; never follow a tree-wide glob."""
+    files, folders = {}, []
+
+    def visit(folder):
+        for child in folder.iterdir():
+            name = child.relative_to(root).as_posix()
+            if name in MOD_FILES and _exists(child):
+                files[name] = child.read_bytes()
+            elif name in MOD_FOLDERS and _exists(child, directory=True):
+                visit(child)
+            else:
+                _refuse(child)
+        folders.append(folder)  # children first, for empty-directory removal
+
+    _check_parents(root)
+    if not _exists(root, directory=True):
+        _refuse(root)
+    visit(root)
+    title = _title(root / "descriptor.mod", files.get("descriptor.mod", b""))
+    return title, files, folders
 
 
 def _check_mod_ours(mod_root):
-    dst = mod_root / MOD_DIR
-    launcher = mod_root / MOD_FILE
-    if launcher.exists() and MOD_PATH_LINE not in launcher.read_text(encoding="utf-8", errors="replace"):
-        raise Refused("mod/%s 不是本测试包的文件，已停止，未做任何修改。" % MOD_FILE)
-    if dst.exists():
-        descriptor = dst / "descriptor.mod"
-        if not descriptor.is_file() or MOD_TITLE not in descriptor.read_text(encoding="utf-8", errors="replace"):
-            raise Refused("mod/%s 不是本测试包的文件，已停止，未做任何修改。" % MOD_DIR)
+    dst, launcher = mod_root / MOD_DIR, mod_root / MOD_FILE
+    data = _read_file(launcher)
+    if not _exists(dst, directory=True) and data is None:
+        return {}, []
+    title, files, folders = _read_mod(dst)
+    if data is None or _title(launcher, data, launcher=True) != title:
+        _refuse(launcher)
+    old = {dst / name: content for name, content in files.items()}
+    old[launcher] = data
+    return old, folders
+
+
+def _replace(path, data):
+    if data is None:
+        path.unlink()
+        return
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(data)
+        os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
+
+
+@dataclass
+class _Change:
+    """A preflighted group of files sharing a backup location."""
+
+    root: Path
+    before: dict
+    after: dict
+    remove_dirs: tuple = ()
+
+    def schedule(self, plan):
+        if plan is None:  # standalone public helper
+            _apply([self])
+        else:
+            plan.append(self)
+
+    def backup(self):
+        if not self.before:
+            return
+        # Also retain known mod files on uninstall: they can contain local edits.
+        if not self.after and not self.remove_dirs:
+            return
+        prefix = next(iter(self.before)).relative_to(self.root).parts[0]
+        backup = Path(tempfile.mkdtemp(prefix=prefix + ".backup-", dir=self.root))
+        for path, data in self.before.items():
+            saved = backup / path.relative_to(self.root)
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_bytes(data)
+        print("原文件已备份：%s" % backup)
+
+
+def _apply(plan):
+    # Both destinations and the entire payload have been checked. Finish all
+    # backups first; publish only whole files, with undo in reverse order.
+    for change in plan:
+        change.backup()
+    with ExitStack() as undo:
+        for change in plan:
+            updates = change.after or dict.fromkeys(change.before)
+            for path, data in updates.items():
+                original = change.before.get(path)
+                if _read_file(path) != original:
+                    _refuse(path)
+                for parent in reversed(path.parents):
+                    if not parent.exists():
+                        parent.mkdir()
+                        undo.callback(parent.rmdir)
+                _replace(path, data)
+                undo.callback(_replace, path, original)
+            for folder in change.remove_dirs:
+                folder.rmdir()
+                undo.callback(folder.mkdir)
+        undo.pop_all()
 
 
 def check_mod_target(user):
     _check_mod_ours(Path(user) / "mod")
 
 
-def install_mod(user, mod_src):
+def install_mod(user, mod_src, *, _plan=None):
     mod_root = Path(user) / "mod"
-    mod_src = Path(mod_src)
-    descriptor = (mod_src / "descriptor.mod").read_text(encoding="utf-8")
-    _check_mod_ours(mod_root)
-    mod_root.mkdir(parents=True, exist_ok=True)
+    old, _ = _check_mod_ours(mod_root)
+    title, files, _ = _read_mod(Path(mod_src))
+    if title == RELEASE_TITLE and files.keys() != MOD_FILES:
+        _refuse(mod_src)
     dst = mod_root / MOD_DIR
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(mod_src, dst)
-    (mod_root / MOD_FILE).write_text(descriptor.rstrip("\n") + "\n" + MOD_PATH_LINE + "\n", encoding="utf-8", newline="\n")
+    new = {dst / name: data for name, data in files.items()}
+    descriptor = files["descriptor.mod"].rstrip(b"\r\n")
+    new[mod_root / MOD_FILE] = descriptor + b"\n" + MOD_PATH_LINE.encode() + b"\n"
+    _Change(mod_root, old, new).schedule(_plan)
     return dst
 
 
-def uninstall_mod(user):
+def uninstall_mod(user, *, _plan=None):
     mod_root = Path(user) / "mod"
-    _check_mod_ours(mod_root)
-    removed = []
-    dst = mod_root / MOD_DIR
-    launcher = mod_root / MOD_FILE
-    if dst.exists():
-        shutil.rmtree(dst)
-        removed.append(str(dst))
-    if launcher.exists():
-        launcher.unlink()
-        removed.append(str(launcher))
-    return removed
+    old, folders = _check_mod_ours(mod_root)
+    if not old:
+        return []
+    _Change(mod_root, old, {}, tuple(folders)).schedule(_plan)
+    return [str(mod_root / MOD_DIR), str(mod_root / MOD_FILE)]
+
+
+def _plugin_target(game_dir):
+    target = Path(game_dir) / PLUGIN_DLL
+    data = _read_file(target)
+    if data is not None and not is_ours_bytes(data):
+        raise Refused("游戏目录里已有另一个 %s，已停止安装，未覆盖。" % PLUGIN_DLL)
+    return target, {target: data} if data is not None else {}
 
 
 def check_plugin_target(game_dir):
+    return _plugin_target(game_dir)[0]
+
+
+def install_plugin(game_dir, dll_src, *, _plan=None):
+    target, old = _plugin_target(game_dir)
+    data = _read_file(Path(dll_src))
+    if not data or not is_ours_bytes(data):
+        _refuse(dll_src)
+    _Change(target.parent, old, {target: data}).schedule(_plan)
+    return target
+
+
+def uninstall_plugin(game_dir, *, _plan=None):
     target = Path(game_dir) / PLUGIN_DLL
-    if target.exists() and not plugin_is_ours(target):
-        raise Refused("游戏目录里已有另一个 %s，已停止安装，未覆盖。" % PLUGIN_DLL)
-    return target
-
-
-def install_plugin(game_dir, dll_src):
-    target = check_plugin_target(game_dir)
-    shutil.copyfile(dll_src, target)
-    return target
-
-
-def uninstall_plugin(game_dir):
-    removed, skipped = [], []
-    game = Path(game_dir)
-    target = game / PLUGIN_DLL
-    if target.exists():
-        if plugin_is_ours(target):
-            target.unlink()
-            removed.append(str(target))
-        else:
-            skipped.append(str(target))
-    log = game / PLUGIN_LOG
-    if log.is_file():
-        log.unlink()
-        removed.append(str(log))
-    return removed, skipped
+    data = _read_file(target)
+    if data is None:
+        return [], []
+    if not is_ours_bytes(data):
+        return [], [str(target)]
+    _Change(target.parent, {target: data}, {}).schedule(_plan)
+    return [str(target)], []
 
 
 def _ask_game_dir():
@@ -219,44 +378,55 @@ def _resolve_game_dir():
     return game
 
 
+GAME_RUNNING_HINT = "钢铁雄心4 可能正在运行或无法确认进程状态，请先关闭游戏再继续。"
 PERMISSION_HINT = "复制文件失败（{error}）。请先关闭钢铁雄心4，然后右键“安装.bat”或“卸载.bat”，选择“以管理员身份运行”。"
 
 
 def main(argv, base=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    base = Path(base) if base else Path(__file__).resolve().parent.parent
+    base = Path(base) if base else Path(__file__).absolute().parent.parent
     action = argv[1] if len(argv) > 1 else ""
-    if action not in ("install", "uninstall"):
-        print("用法：modinstall.py install | uninstall")
+    if action not in ("install", "mod-only", "uninstall"):
+        print("用法：modinstall.py install | mod-only | uninstall")
         return 2
     if game_running():
-        print("钢铁雄心4 正在运行，请先关闭游戏再继续。")
+        print(GAME_RUNNING_HINT)
         return 3
-    game = _resolve_game_dir()
     try:
-        if action == "install":
-            if game is None:
-                print("没有找到游戏目录，已停止安装。")
-                return 4
-            check_mod_target(user_dir(documents_dir()))
-            check_plugin_target(game)
-            dll = install_plugin(game, base / "payload" / PLUGIN_DLL)
-            print("已放入插件：%s" % dll)
-            mod = install_mod(user_dir(documents_dir()), base / "payload" / "mod" / MOD_DIR)
-            print("已安装模组：%s" % mod)
-            print("请打开启动器，在“模组”页启用“随军参谋”。")
-            return 0
-        if game is not None:
-            removed, skipped = uninstall_plugin(game)
-            for path in removed:
-                print("已删除：%s" % path)
-            for path in skipped:
-                print("未删除（不是本插件）：%s" % path)
+        plan = []
+        game = None if action == "mod-only" else _resolve_game_dir()
+        if action == "install" and game is None:
+            print("没有找到游戏目录，已停止安装。")
+            return 4
+        user = user_dir(documents_dir())
+        if action != "uninstall":
+            if game is not None:
+                dll = install_plugin(game, base / "payload" / PLUGIN_DLL, _plan=plan)
+            mod = install_mod(user, base / "payload" / "mod" / MOD_DIR, _plan=plan)
         else:
-            print("没有找到游戏目录，跳过插件卸载。")
-        for path in uninstall_mod(user_dir(documents_dir())):
+            removed, skipped = [], []
+            if game is None:
+                print("没有找到游戏目录，跳过插件卸载。")
+            else:
+                removed, skipped = uninstall_plugin(game, _plan=plan)
+            removed.extend(uninstall_mod(user, _plan=plan))
+
+        # The game may have started during the directory prompt or preflight.
+        if game_running():
+            print(GAME_RUNNING_HINT)
+            return 3
+        _apply(plan)
+        if action != "uninstall":
+            if game is not None:
+                print("已放入插件：%s" % dll)
+            print("已安装模组：%s" % mod)
+            print("请打开启动器，在“模组”页启用“%s”。" % RELEASE_TITLE)
+            return 0
+        for path in removed:
             print("已删除：%s" % path)
+        for path in skipped:
+            print("未删除（不是本插件）：%s" % path)
         return 0
     except Refused as exc:
         print(str(exc))

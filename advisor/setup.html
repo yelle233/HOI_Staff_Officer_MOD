@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>随军参谋 · 通信设置</title>
+<style>
+  * { box-sizing: border-box; }
+  :root { --ink: #202c29; --rule: #aba182; --paper: #e3dabe; --brass: #dabb75; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--ink);
+    font: 16px/1.6 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    background:
+      linear-gradient(#c4d7ae09 1px, transparent 1px) center / 40px 40px,
+      linear-gradient(90deg, #c4d7ae09 1px, transparent 1px) center / 40px 40px,
+      radial-gradient(ellipse at 36% 0%, #364741, #182421 75%);
+  }
+  main { max-width: 960px; margin: auto; padding: clamp(16px, 5vh, 60px) 18px; }
+  header, .row, footer, .presets { display: flex; align-items: center; gap: 12px; }
+  header { color: var(--brass); margin-bottom: 22px; }
+  h1, h2, p { margin: 0; }
+  h1, h2 { font-family: "Songti SC", SimSun, serif; font-weight: bold; }
+  h1 { color: #f1e6cd; font-size: 1.9rem; letter-spacing: .14em; line-height: 1.3; }
+  h2 { font-size: 1.3rem; letter-spacing: .08em; }
+  header p { font: bold .72rem/1.6 Georgia, serif; letter-spacing: .24em; }
+  .rule { height: 5px; flex: 1; border-block: 1px solid #9d916d; }
+  .stamp { font-size: .87rem; letter-spacing: .12em; }
+  fieldset { padding: 0; margin: 0; border: none; min-width: 0; }
+  .desk { display: grid; grid-template-columns: 1.87fr 1fr; box-shadow: 0 16px 40px #0005; }
+  section { padding: clamp(18px, 3vw, 32px); background: var(--paper); border-top: 4px solid #b29455; }
+  .row { justify-content: space-between; border-bottom: 1px solid var(--rule); padding-bottom: 12px; }
+  .number, input, code { font-family: Consolas, "Courier New", monospace; }
+  .number { font-size: .8rem; color: #625a42; letter-spacing: .1em; }
+  button, input { font-size: 1rem; border-radius: 2px; }
+  button {
+    cursor: pointer; min-height: 44px; padding: 8px 18px; font-family: inherit; font-weight: 600;
+    color: var(--ink); border: 1px solid #8e845e; background: #e9dfc3; box-shadow: inset 0 1px #ffffff70;
+  }
+  button:enabled:hover { filter: brightness(1.09); }
+  button:disabled { cursor: default; opacity: .55; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #388087; outline-offset: 2px; }
+  .presets { margin-top: 18px; gap: 6px; }
+  .presets button { font-size: .92rem; flex: 1; padding-inline: 4px; }
+  .presets [aria-pressed="true"] { color: #fff4d6; background: #344d40; border-color: #1a2d24; }
+  label { display: block; margin-top: 16px; font-weight: 600; }
+  label span, .hint { font-size: .865rem; color: #58543e; font-weight: normal; }
+  input {
+    display: block; width: 100%; height: 43px; padding: 8px 10px; margin-block: 5px;
+    background: #f9f3df; color: #152522; border: 1px solid #988d6d; box-shadow: inset 0 2px 3px #63502418;
+  }
+  .models { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  aside, footer { border: 1px solid #59635a; background: #283631; color: #e4ddc7; }
+  aside { padding: 26px 22px; display: flex; flex-direction: column; gap: 18px; }
+  aside h2 { color: var(--brass); padding-bottom: 12px; border-bottom: 1px solid #61695a; }
+  aside p { font-size: .91rem; }
+  aside strong { display: block; color: #efe6c9; margin-bottom: 2px; }
+  code { color: #f3d695; white-space: nowrap; }
+  #report {
+    margin-top: auto; color: #ede3c6; padding: 12px 14px; background: #17231f;
+    border-left: 3px solid var(--brass); font-size: .93rem;
+  }
+  #report[data-kind="error"] { color: #ffbea5; border-color: #e09876; }
+  #report[data-kind="ok"] { color: #bee0bd; border-color: #8db38b; }
+  footer { padding: 16px 22px; background: #202c28; border-top: 0; }
+  #clear { padding: 0; margin-right: auto; border: 0; box-shadow: none; background: none; color: #edbda8; }
+  #test { background: #394b44; color: #f6eacf; border-color: #879381; }
+  #save { background: linear-gradient(#e8ce8c, #ceb16e); border-color: #f0d795; }
+  @media (max-width: 760px) {
+    .desk { grid-template-columns: 1fr; }
+    aside { gap: 10px; padding: 18px; }
+    header { margin-bottom: 14px; }
+    footer { flex-wrap: wrap; padding: 12px 16px; gap: 10px; }
+    footer button { padding-inline: 10px; }
+  }
+  @media (max-width: 480px) {
+    main { padding-inline: 10px; }
+    .models { grid-template-columns: 1fr; gap: 0; }
+    .presets { display: grid; grid-template-columns: 1fr 1fr; }
+    .number, .stamp { display: none; }
+    footer button { flex: 1; white-space: nowrap; }
+    #clear { order: 1; flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="56" height="56" viewBox="0 0 60 60" aria-hidden="true" fill="none" stroke="currentColor">
+      <circle cx="30" cy="30" r="24"/><circle cx="30" cy="30" r="20" stroke-dasharray="1 4.236"/>
+      <path d="M30 1 36 24 59 30 36 36 30 59 24 36 1 30 24 24Z" fill="#263831"/>
+      <path d="M30 1V30L36 24ZM59 30H30L36 36ZM30 59V30L24 36ZM1 30H30L24 24Z" fill="currentColor"/>
+    </svg>
+    <div><h1>随军参谋</h1><p>STAFF OFFICER</p></div>
+    <div class="rule"></div><span class="stamp">本机设置</span>
+  </header>
+  <noscript>请启用 JavaScript，再重新打开设置程序。</noscript>
+  <form id="form" autocomplete="off">
+    <fieldset id="controls" disabled>
+      <div class="desk">
+        <section>
+          <div class="row"><h2>模型通信设置</h2><span class="number">127.0.0.1</span></div>
+          <div class="presets" role="group" aria-label="服务商预设">
+            <button type="button" data-url="https://api.deepseek.com/v1" data-model="deepseek-flash">DeepSeek</button>
+            <button type="button" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义 Qwen</button>
+            <button type="button" data-url="https://api.moonshot.cn/v1" data-model="kimi-k3.1-pro">Kimi</button>
+            <button type="button" data-url="" data-model="">自定义</button>
+          </div>
+          <label for="endpoint">接口地址 <span>OpenAI 兼容</span></label>
+          <input id="endpoint" type="url" required maxlength="2048" placeholder="https://…/v1" spellcheck="false">
+          <p class="hint">可粘贴完整的 /chat/completions 地址。仅本机回环 IP 可用 HTTP。</p>
+          <label for="key">API 密钥</label>
+          <input id="key" type="password" maxlength="1280" autocomplete="new-password" placeholder="输入服务商提供的密钥">
+          <p class="hint">地址不变时留空沿用原密钥。本机模型可不填。</p>
+          <div class="models">
+            <div><label for="model">主模型名称</label>
+              <input id="model" required maxlength="256" spellcheck="false" placeholder="按服务商提供的名称填写"></div>
+            <div><label for="backup">备用模型 <span>可选</span></label>
+              <input id="backup" maxlength="256" spellcheck="false" placeholder="使用同一接口和密钥"></div>
+          </div>
+        </section>
+        <aside>
+          <h2>通信须知</h2>
+          <p><strong>保存到本机</strong>密钥只存入 Windows 凭据管理器，本页不会读回密钥。保存不会请求模型。</p>
+          <p><strong>测试连接</strong>仅向主模型发送 <code>Reply OK.</code>，不含对局信息。服务商可能计费。</p>
+          <p><strong>游戏中提问</strong>发送你的问题、近期对话和相关本国数据，不上传存档。请只使用信任的接口。</p>
+          <div id="report" role="status" aria-live="polite">正在读取本机设置…</div>
+        </aside>
+      </div>
+      <footer>
+        <button type="button" id="clear">清除设置</button>
+        <button type="button" id="test">测试连接</button>
+        <button type="submit" id="save">保存设置</button>
+      </footer>
+    </fieldset>
+  </form>
+</main>
+<script>
+  "use strict";
+  const token = location.hash.slice(1);
+  history.replaceState(null, "", "/");
+  const $ = id => document.getElementById(id);
+  const presets = [...document.querySelectorAll("[data-url]")];
+  const fields = ["endpoint", "model", "backup", "key"];
+  const expired = "设置已关闭或超时，请重新启动设置程序。";
+
+  function report(text, kind = "") {
+    $("report").textContent = text;
+    $("report").dataset.kind = kind;
+  }
+  function markPreset() {
+    const active = presets.find(p => p.dataset.url === $("endpoint").value) || presets.at(-1);
+    presets.forEach(p => p.setAttribute("aria-pressed", String(p === active)));
+  }
+  function fill(profile) {
+    for (const id of fields) $(id).value = profile[id] || "";
+    markPreset();
+  }
+  async function request(action, data = {}) {
+    const response = await fetch("/" + action, {
+      method: "POST", credentials: "omit", redirect: "error",
+      headers: {"Content-Type": "application/json", "X-Setup-Token": token},
+      body: JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || expired);
+    return result;
+  }
+  function preset(button) {
+    fill({endpoint: button.dataset.url, model: button.dataset.model});
+    report("请核对接口和模型名称，预设内容可修改。");
+  }
+  presets.forEach(button => button.addEventListener("click", () => preset(button)));
+  $("endpoint").addEventListener("input", () => {
+    $("key").value = "";
+    markPreset();
+  });
+  $("form").addEventListener("input", () => report("设置已修改，尚未保存。"));
+  async function run(action) {
+    if (action !== "clear" && !$("form").reportValidity()) return;
+    const data = action === "clear" ? {} : Object.fromEntries(fields.map(id => [id, $(id).value.trim()]));
+    $("controls").disabled = true;
+    report(action === "test" ? "正在连接主模型…" : "正在更新本机设置…");
+    try {
+      await request(action, data);
+      if (action === "test") {
+        report("主模型已响应。设置尚未保存。", "ok");
+        $("controls").disabled = false;
+      } else {
+        $("key").value = "";
+        if (action === "clear") fill({});
+        report(action === "save" ? "设置已保存，可以关闭此页。" : "设置和密钥已清除，可以关闭此页。", "ok");
+      }
+    } catch (error) {
+      report(error instanceof TypeError ? expired : error.message, "error");
+      $("controls").disabled = false;
+    }
+  }
+  $("form").addEventListener("submit", event => { event.preventDefault(); run("save"); });
+  $("test").addEventListener("click", () => run("test"));
+  $("clear").addEventListener("click", () => {
+    if (confirm("确定清除本机保存的模型设置和密钥吗？此操作无法撤销。")) run("clear");
+  });
+  request("load").then(({profile}) => {
+    if (profile) {
+      fill(profile);
+      report("已载入本机设置，密钥不回显。");
+    } else {
+      preset(presets[0]);
+      $("clear").disabled = true;
+    }
+    $("controls").disabled = false;
+  }).catch(() => report(expired, "error"));
+</script>
+</body>
+</html>

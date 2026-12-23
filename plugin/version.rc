@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     0,1,0,0
-PRODUCTVERSION  0,1,0,0
+FILEVERSION     0,2,0,0
+PRODUCTVERSION  0,2,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -13,12 +13,12 @@ BEGIN
     BEGIN
         BLOCK "080404B0"
         BEGIN
-            VALUE "FileDescription", "HOI4 Staff Officer probe plugin\0"
-            VALUE "FileVersion", "0.1.0.0\0"
+            VALUE "FileDescription", "HOI4 Staff Officer plugin\0"
+            VALUE "FileVersion", "0.2.0.0\0"
             VALUE "InternalName", "xinput1_3\0"
             VALUE "OriginalFilename", "xinput1_3.dll\0"
             VALUE "ProductName", "HOI4 Staff Officer\0"
-            VALUE "ProductVersion", "0.1.0\0"
+            VALUE "ProductVersion", "0.2.0\0"
         END
     END
     BLOCK "VarFileInfo"

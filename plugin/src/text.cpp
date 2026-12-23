@@ -1,6 +1,7 @@
 #include "text.h"
 
 #include <windows.h>
+#include <imm.h>
 
 #include <cstdio>
 #include <cstring>
@@ -38,7 +39,11 @@ const size_t kEbTextOffset = 0x80 + 0x30;
 const size_t kVtableNameSlot = 0xa8;
 const size_t kMaxBoxChars = 65536;
 const char kLocPrefix[] = "AI_ADVISOR_";
-const char kBoxPrefix[] = "ai_advisor_";
+const char kInputBox[] = "ai_advisor_input";
+const char* const kWritableKeys[] = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE"};
+const size_t kMaxSubmitQueue = 8;
+const size_t kMaxSubmitBytes = 1024;
+const size_t kMaxLocValueBytes = 64 * 1024;
 const LONG kEnterRepeatBit = 1 << 30;
 
 GetLangFn g_getLang;
@@ -61,8 +66,8 @@ std::recursive_mutex g_lock;
 std::vector<std::pair<std::string, TrackedBox>> g_boxes;
 std::vector<std::pair<std::string, std::string>> g_submits;
 
-volatile LONG g_enterCount;
-LONG g_enterSeen;
+core::SubmitGate g_submitGate;
+HWND g_gameWindow;
 HHOOK g_enterHook;
 
 void AppendUtf8(std::string& out, uint32_t c) {
@@ -241,10 +246,15 @@ void __fastcall hk_ebInsert(void* buffer, void* text) {
     o_ebInsert(buffer, text);
     void* box = (uint8_t*)buffer - kEbBufferOffset;
     BoxName bn{box, {}, false};
-    if (!Guard(CallBoxName, &bn, "reading a text box name") || !bn.ok) return;
-    if (strncmp(bn.name, kBoxPrefix, sizeof kBoxPrefix - 1) != 0) return;
+    if (!Guard(CallBoxName, &bn, "reading a text box name") || !bn.ok || strcmp(bn.name, kInputBox) != 0) {
+        g_submitGate.Cancel();
+        return;
+    }
     std::string utf8;
-    if (!ReadBoxUtf8(box, utf8)) return;
+    if (!ReadBoxUtf8(box, utf8)) {
+        g_submitGate.Cancel();
+        return;
+    }
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     TrackedBox* t = FindBox(bn.name);
     if (!t) {
@@ -254,6 +264,8 @@ void __fastcall hk_ebInsert(void* buffer, void* text) {
     }
     t->box = box;
     t->text = std::move(utf8);
+    if (t->text.empty()) g_submitGate.Cancel();
+    else g_submitGate.Edited();
 }
 
 void* __fastcall hk_ebDtor(void* box, unsigned flags) {
@@ -261,6 +273,7 @@ void* __fastcall hk_ebDtor(void* box, unsigned flags) {
         std::lock_guard<std::recursive_mutex> lock(g_lock);
         for (auto& e : g_boxes) {
             if (e.second.box != box) continue;
+            g_submitGate.Cancel();
             std::string last;
             if (ReadBoxUtf8(box, last)) e.second.text = std::move(last);
             e.second.box = nullptr;
@@ -272,8 +285,20 @@ void* __fastcall hk_ebDtor(void* box, unsigned flags) {
 LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp) {
     if (code >= 0 && wp == PM_REMOVE) {
         const MSG* m = reinterpret_cast<const MSG*>(lp);
-        if (m->message == WM_KEYDOWN && m->wParam == VK_RETURN && !(m->lParam & kEnterRepeatBit))
-            InterlockedIncrement(&g_enterCount);
+        if (m->message == WM_KILLFOCUS || m->message == WM_LBUTTONDOWN ||
+            m->message == WM_RBUTTONDOWN || m->message == WM_SYSKEYDOWN ||
+            (m->message == WM_KEYDOWN && (m->wParam == VK_ESCAPE || m->wParam == VK_TAB))) {
+            g_submitGate.Cancel();
+        } else if (m->message == WM_KEYDOWN && m->wParam == VK_RETURN &&
+                   m->hwnd == g_gameWindow && GetFocus() == g_gameWindow) {
+            bool composing = false;
+            if (HIMC context = ImmGetContext(g_gameWindow)) {
+                // Query length only; never read composition contents.
+                composing = ImmGetCompositionStringW(context, GCS_COMPSTR, nullptr, 0) > 0;
+                ImmReleaseContext(g_gameWindow, context);
+            }
+            g_submitGate.Enter(composing, (m->lParam & kEnterRepeatBit) != 0);
+        }
     }
     return CallNextHookEx(g_enterHook, code, wp, lp);
 }
@@ -355,8 +380,15 @@ bool LocSet(const std::string& key, const std::string& value, std::string* err) 
         *err = "localisation support not active";
         return false;
     }
-    if (key.compare(0, sizeof kLocPrefix - 1, kLocPrefix) != 0) {
-        *err = "key must start with AI_ADVISOR_";
+    bool writable = false;
+    for (const char* k : kWritableKeys)
+        if (key == k) writable = true;
+    if (!writable) {
+        *err = "key not writable";
+        return false;
+    }
+    if (value.size() > kMaxLocValueBytes) {
+        *err = "value too long";
         return false;
     }
     const char* keys[1] = {key.c_str()};
@@ -427,6 +459,7 @@ bool BoxGet(const std::string& name, std::string* utf8) {
 
 bool BoxClear(const std::string& name) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_submitGate.Cancel();
     TrackedBox* t = FindBox(name);
     if (!t) return false;
     if (t->box && !SetBoxText(t->box, "")) t->box = nullptr;
@@ -437,15 +470,14 @@ bool BoxClear(const std::string& name) {
 bool HookInput(HWND hwnd, HINSTANCE self) {
     DWORD tid = GetWindowThreadProcessId(hwnd, nullptr);
     if (!tid) return false;
+    g_gameWindow = hwnd;
     g_enterHook = SetWindowsHookExW(WH_GETMESSAGE, GetMsgProc, self, tid);
     if (!g_enterHook) core::Log("SetWindowsHookEx failed: %lu", (unsigned long)GetLastError());
     return g_enterHook != nullptr;
 }
 
 void OnFrame() {
-    LONG n = g_enterCount;
-    if (n == g_enterSeen) return;
-    g_enterSeen = n;
+    if (!g_submitGate.Take()) return;
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (size_t i = 0; i < g_boxes.size(); i++) {
         void* box = g_boxes[i].second.box;
@@ -457,6 +489,12 @@ void OnFrame() {
         }
         std::string text = Trim(live);
         if (text.empty()) continue;
+        if (text.size() > kMaxSubmitBytes) {
+            size_t cut = kMaxSubmitBytes;
+            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;
+            text.resize(cut);
+        }
+        if (g_submits.size() >= kMaxSubmitQueue) g_submits.erase(g_submits.begin());
         g_submits.emplace_back(g_boxes[i].first, text);
         SetBoxText(box, "");
         g_boxes[i].second.text.clear();

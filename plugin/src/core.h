@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -19,6 +23,7 @@ bool ImageInit();
 uint8_t* Base();
 bool InText(const void* p);
 const char* GameVersion();
+bool SupportedGame(const char* version);
 
 uint8_t* FindIn(uint8_t* from, uint8_t* to, const char* pattern, int* count);
 
@@ -29,12 +34,65 @@ size_t PatternCount();
 const char* PatternName(size_t index);
 
 uint8_t* Rel32(uint8_t* insn, int dispOffset, int insnLen);
+uint8_t* CallTarget(uint8_t* call);
+bool ValidNationTag(const char* tag);
 
 bool Guarded(void (*fn)(void*), void* ctx, DWORD* code);
+
+#ifdef _WIN32
+bool SupportedProcess();
+#endif
 
 template <class F>
 bool Guarded(F& f, DWORD* code) {
     return Guarded([](void* p) { (*static_cast<F*>(p))(); }, &f, code);
 }
+
+class SubmitGate {
+public:
+    void Edited() { state_.store(Armed); }
+    void Cancel() { state_.store(Idle); }
+    void Enter(bool composing, bool repeated) {
+        if (composing || repeated) return;
+        int expected = Armed;
+        state_.compare_exchange_strong(expected, Pending);
+    }
+    bool Take() {
+        int expected = Pending;
+        return state_.compare_exchange_strong(expected, Idle);
+    }
+private:
+    enum { Idle, Armed, Pending };
+    std::atomic<int> state_{Idle};
+};
+
+template <class T>
+class PendingJobs {
+public:
+    bool Push(const T& job) {
+        std::lock_guard<std::mutex> lock(lock_);
+        if (jobs_.size() >= 64) return false;
+        jobs_.push_back(job);
+        return true;
+    }
+
+    T Pop() {
+        std::lock_guard<std::mutex> lock(lock_);
+        if (jobs_.empty()) return {};
+        T job = jobs_.front();
+        jobs_.pop_front();
+        return job;
+    }
+
+    void Cancel(const T& job) {
+        std::lock_guard<std::mutex> lock(lock_);
+        auto it = std::find(jobs_.begin(), jobs_.end(), job);
+        if (it != jobs_.end()) jobs_.erase(it);
+    }
+
+private:
+    std::deque<T> jobs_;
+    std::mutex lock_;
+};
 
 }  // namespace core

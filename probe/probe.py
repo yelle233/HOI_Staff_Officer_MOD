@@ -1,4 +1,5 @@
 import json
+import math
 import sys
 import time
 from datetime import datetime
@@ -7,6 +8,7 @@ from pathlib import Path
 import icons
 import modinstall
 import pipe_client
+from codec_hoi import ENCODING_SAMPLE, LINE_BREAK, POUND, detect_encoding, from_hex, parse_markers, to_game_bytes
 from report import Report
 
 try:
@@ -14,21 +16,18 @@ try:
 except ImportError:
     msvcrt = None
 
-ENCODING_SAMPLE = "补给测试"
 ENCODING_KEY = "AI_ADVISOR_ENCODING"
 MARKERS_KEY = "AI_ADVISOR_MARKERS"
 FORBIDDEN = set('$[]§£@"\\')
-LINE_BREAK = "\\n"
-POUND = "£"
 LOG_KEY = "AI_ADVISOR_LOG"
 INPUT_BOX = "ai_advisor_input"
 MULTI_MARKER = "Launching MULTIPLAYER-game"
 SINGLE_MARKER = "Launching SINGLEPLAYER-game"
 PLUGIN_WAIT_SECONDS = 900
+PLUGIN_TIMEOUT_MESSAGE = "插件没有响应。请确认游戏已经启动，并且已运行“安装.bat”。"
 ENCODING_HINT_SECONDS = 180
 MESSAGE_EVERY_SECONDS = 10
 LAUNCH_LINES_MAX = 20
-PLUGIN_LOG_NAME = "hoi4_ai_advisor.log"
 CONCEPT_ZH = {
     "supply": "补给",
     "organisation": "组织度",
@@ -52,44 +51,6 @@ SAMPLE_ANSWERS = [
 
 def sanitize(text):
     return "".join(ch for ch in text if ch not in FORBIDDEN and ord(ch) >= 0x20 and ord(ch) != 0x7F)
-
-
-def detect_encoding(hex_text):
-    try:
-        data = bytes.fromhex(hex_text.strip())
-    except ValueError:
-        return None
-    if data == ENCODING_SAMPLE.encode("utf-8"):
-        return "utf-8"
-    if data == ENCODING_SAMPLE.encode("gb18030"):
-        return "gb18030"
-    return None
-
-
-def from_hex(text):
-    try:
-        return bytes.fromhex(text.strip())
-    except ValueError:
-        return None
-
-
-def parse_markers(data):
-    a = data.find(b"A")
-    b = data.find(b"B", a + 1) if a >= 0 else -1
-    c = data.find(b"C", b + 1) if b >= 0 else -1
-    d = data.find(b"D", c + 1) if c >= 0 else -1
-    if min(a, b, c, d) < 0:
-        return None
-    return {
-        "pound": data[a + 1:b],
-        "section": data[b + 1:c],
-        "linebreak": data[c + 1:d],
-    }
-
-
-def to_game_bytes(text, encoding, pound):
-    parts = text.split(POUND)
-    return pound.join(part.encode(encoding, "replace") for part in parts)
 
 
 def render(question, lines, icon_map, max_lines=4):
@@ -117,7 +78,27 @@ def multiplayer(log_text):
 
 
 def launch_lines(log_text, limit=LAUNCH_LINES_MAX):
-    return [line for line in log_text.splitlines() if "Launching" in line][:limit]
+    markers = []
+    for line in log_text.splitlines():
+        if len(markers) >= limit:
+            break
+        mode = multiplayer(line)
+        if mode is not None:
+            markers.append(MULTI_MARKER if mode else SINGLE_MARKER)
+    return markers
+
+
+def country_metrics(body):
+    if body is None:
+        return None
+    try:
+        timing, country_text = body.split("\x1f", 1)
+        ms = float(timing)
+    except ValueError:
+        return None
+    if not math.isfinite(ms) or ms < 0:
+        return None
+    return {"ms": ms, "size": len(country_text.encode("utf-8"))}
 
 
 def read_text(path):
@@ -140,23 +121,22 @@ def missing_patterns(scan):
 
 
 def missing_message(count):
-    return "有 %d 项没有识别，请把游戏目录里的 hoi4.exe 也发给开发者" % count
+    return "有 %d 项没有识别，请核对游戏版本，勿发送游戏程序、日志或存档" % count
 
 
 def wait_for_status(client, sleep=time.sleep, quit_check=lambda: False, notify=print,
                     timeout=PLUGIN_WAIT_SECONDS):
-    last = None
     for elapsed in range(timeout):
         if quit_check():
             raise KeyboardInterrupt
         try:
             return json.loads(client.call("status"))
-        except (pipe_client.ProbeError, OSError, ValueError) as exc:
-            last = exc
+        except (pipe_client.ProbeError, OSError, ValueError):
+            pass
         if elapsed % MESSAGE_EVERY_SECONDS == 0:
             notify("等待插件响应（已等 %d 秒，最多 %d 秒）……" % (elapsed, timeout))
         sleep(1)
-    raise pipe_client.ProbeError("插件没有响应（%s）。请确认游戏已经启动，并且已运行“安装.bat”。" % last)
+    raise pipe_client.ProbeError(PLUGIN_TIMEOUT_MESSAGE)
 
 
 class Session:
@@ -178,7 +158,6 @@ class Session:
         self.encoding_hex = None
         self.text_encoding = "utf-8"
         self.pound = POUND.encode("utf-8")
-        self.world_done = False
         self.multiplayer = None
         self.notes = []
         self.events = []
@@ -187,8 +166,8 @@ class Session:
     def _try(self, cmd, *args):
         try:
             return self.client.call(cmd, *args)
-        except (pipe_client.ProbeError, OSError) as exc:
-            self.notes.append("%s: %s" % (cmd, exc))
+        except (pipe_client.ProbeError, OSError):
+            self.notes.append("%s 请求失败" % cmd)
             return None
 
     def _probe(self, cmd, *args):
@@ -208,8 +187,8 @@ class Session:
     def _refresh_status(self):
         try:
             self.status = json.loads(self.client.call("status"))
-        except (pipe_client.ProbeError, OSError, ValueError) as exc:
-            self.notes.append("status: %s" % exc)
+        except (pipe_client.ProbeError, OSError, ValueError):
+            self.notes.append("status 请求失败")
         self.missing = missing_patterns(self.status.get("scan", {}))
         self.out.write("status.json", json.dumps(self.status, ensure_ascii=False, indent=2))
 
@@ -226,16 +205,10 @@ class Session:
             ),
         )
 
-    def _write_plugin_log(self):
-        game = self._game_dir()
-        text = read_text(game / PLUGIN_LOG_NAME) if game else None
-        if text is not None:
-            self.out.write("plugin_log.txt", text)
-
     def _write_launch_lines(self):
-        text = read_text(self.game_log)
-        lines = launch_lines(text) if text is not None else []
-        self.out.write("game_log_launch.txt", "\n".join(lines) + "\n" if lines else "(game.log not found or no Launching lines)\n")
+        text = read_text(self.game_log) or ""
+        self.multiplayer = multiplayer(text)
+        self.out.write("game_log_launch.txt", "".join(marker + "\n" for marker in launch_lines(text)))
 
     def _wait_for_encoding(self):
         key = ENCODING_KEY.encode("utf-8")
@@ -261,12 +234,11 @@ class Session:
         try:
             self.status = wait_for_status(self.client, sleep=self.sleep, quit_check=self.quit_check,
                                           notify=self.notify)
-        except pipe_client.ProbeError as exc:
-            self.error = str(exc)
+        except pipe_client.ProbeError:
+            self.error = PLUGIN_TIMEOUT_MESSAGE
             return
         self.out.write("status.json", json.dumps(self.status, ensure_ascii=False, indent=2))
         self._collect_icons()
-        self._write_plugin_log()
         self._write_launch_lines()
         self.missing = missing_patterns(self.status.get("scan", {}))
         if self.missing:
@@ -314,8 +286,6 @@ class Session:
         )
         self.ready = True
         player = self._try("player")
-        log_text = read_text(self.game_log)
-        self.multiplayer = multiplayer(log_text) if log_text is not None else None
         welcome = [(None, "插件已连接，可以开始测试。")]
         if player:
             welcome.append(("flag:%s" % player, "本国国旗测试"))
@@ -329,49 +299,20 @@ class Session:
             return self.client.call("submit.poll", INPUT_BOX)
         except pipe_client.ProbeError:
             return None
-        except OSError as exc:
-            self.notes.append("submit.poll: %s" % exc)
+        except OSError:
+            self.notes.append("submit.poll 请求失败")
             return None
 
-    def world_skip_reason(self, mp):
-        if self.mode != "single":
-            return "多人模式，未执行整局读取"
-        if mp is True:
-            return "游戏日志显示多人模式，未执行整局读取"
-        return None
-
     def handle_question(self, question):
-        event = {"time": datetime.now().strftime("%H:%M:%S"), "question": question}
-        text = read_text(self.game_log)
-        mp = multiplayer(text) if text is not None else None
-        self.multiplayer = mp
-        event["multiplayer"] = mp
+        event = {"time": datetime.now().strftime("%H:%M:%S")}
         event["log_updated"] = self._set_log(render(question, SAMPLE_ANSWERS, self.picked))
         player = self._try("player")
-        event["player"] = player
         if player:
-            body = self._try("country", player)
-            if body is not None:
-                ms, _, country_text = body.partition("\x1f")
-                if not self.events:
-                    self.out.write("country.txt", country_text)
-                event["country"] = {"ms": ms, "size": len(country_text)}
-        skip = self.world_skip_reason(mp)
-        if skip:
-            event["world"] = {"skipped": skip}
-        elif not self.world_done:
-            self.world_done = True
-            world_path = str(self.out.path("world.txt").resolve())
-            body = self._try("world", world_path)
-            if body is not None:
-                self.out.write("world.json", body)
-                try:
-                    event["world"] = json.loads(body)
-                except ValueError:
-                    event["world"] = {"error": "reply is not JSON", "raw": body[:200]}
+            metrics = country_metrics(self._try("country", player))
+            if metrics is not None:
+                event["country"] = metrics
         self.events.append(event)
         self._write_launch_lines()
-        self._write_plugin_log()
         self.write_summary()
 
     def write_summary(self):
@@ -401,12 +342,10 @@ class Session:
             lines.append(missing_message(len(self.missing)) + "：" + "、".join(self.missing))
         lines.append("提问次数：%d" % len(self.events))
         for index, event in enumerate(self.events, 1):
-            lines.append("第 %d 次提问 %s：%s" % (index, event["time"], event["question"]))
+            lines.append("第 %d 次提问 %s" % (index, event["time"]))
             lines.append("  面板写入：%s" % ("成功" if event["log_updated"] else "失败"))
             if "country" in event:
                 lines.append("  本国数据：%s 毫秒，%d 字节" % (event["country"]["ms"], event["country"]["size"]))
-            if "world" in event:
-                lines.append("  整局读取：%s" % json.dumps(event["world"], ensure_ascii=False))
         if self.error:
             lines.append("错误：%s" % self.error)
         for note in self.notes:

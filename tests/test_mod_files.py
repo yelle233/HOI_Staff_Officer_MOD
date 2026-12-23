@@ -121,10 +121,23 @@ def test_panel_visible_needs_flag_and_not_ironman():
     assert "is_ironman = no" in visible
 
 
-def test_toggle_is_f8_and_ironman_has_its_own_tip():
+def test_alt_c_toggle_hidden_in_ironman_and_no_preset_questions():
     text = GUI.read_text(encoding="utf-8")
     assert 'shortcut = "ALT+C"' in block(text, 'name = "ai_advisor_toggle"')
-    assert 'pdx_tooltip = "AI_ADVISOR_IRONMAN_TIP"' in block(text, 'name = "ai_advisor_ironman"')
+    buttons = [re.search(r'\bname\s*=\s*"?(\w+)', b).group(1) for _, b in blocks_of(text, "buttonType")]
+    assert buttons == ["ai_advisor_toggle", "ai_advisor_close"]
+
+    scripted = SCRIPTED.read_text(encoding="utf-8")
+    for content in (text, scripted, *(path.read_text(encoding="utf-8") for path in LOC.values())):
+        assert "ai_advisor_ironman" not in content
+        assert "AI_ADVISOR_IRONMAN_TIP" not in content
+
+    for name in ("ai_advisor_toggle_gui", "ai_advisor_panel_gui"):
+        [(_, gui)] = blocks_of(strip_comments(scripted), name)
+        [(_, visible)] = blocks_of(gui, r"\bvisible")
+        prefix = gui[:gui.index(visible)]
+        assert prefix.count("{") - prefix.count("}") == 1, f"{name} visibility must be top-level"
+        assert "is_ironman = no" in visible
 
 
 def test_input_box_and_log_box_settings():

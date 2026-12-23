@@ -75,11 +75,16 @@ DWORD WINAPI InitThread(void*) {
     wchar_t ime[64] = {};
     GetEnvironmentVariableW(L"SDL_IME_SHOW_UI", ime, 64);
     core::Log("SDL_IME_SHOW_UI=%ls", ime[0] ? ime : L"(unset)");
+    if (!core::ImageInit() || !core::SupportedProcess()) {
+        core::Log("unsupported game build; text and data disabled");
+        server::Start();
+        return 0;
+    }
+
     if (MH_Initialize() != MH_OK) {
         core::Log("MinHook init failed");
         return 0;
     }
-    core::ImageInit();
     text::Init();
     data::Init();
 

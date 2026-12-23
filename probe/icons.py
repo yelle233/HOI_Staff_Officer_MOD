@@ -46,6 +46,8 @@ def _interface_dirs(game_dir):
 
 def _is_texticon(name, texture):
     path = texture.replace("\\", "/").lower()
+    if name == "GFX_war_support_icon" and path == "gfx/interface/war_support_icon.dds":
+        return True
     return path.startswith("gfx/texticons/") or "texticon" in name.lower() or "text_icon" in name.lower()
 
 

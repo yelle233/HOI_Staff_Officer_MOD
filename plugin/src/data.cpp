@@ -28,16 +28,9 @@ const size_t kWriterDepthOffset = 8;
 const size_t kBufferSizeOffset = 0xc;
 const size_t kBufferAllocOffset = 0x10;
 const int kCountryDepth = 2;
-const int kWorldDepth = 0;
 const long long kMaxCountryBytes = 64LL << 20;
-const long long kMaxWorldBytes = 512LL << 20;
-const size_t kTailBytes = 300;
 const int kVtableWriteSlot = 2;
 const int kVtableSaveBaseSlot = 1;
-const int kVtableCount = 32;
-const size_t kLocatorTypeDescriptorOffset = 0x0c;
-const size_t kLocatorSelfOffset = 0x14;
-const size_t kTypeDescriptorNameOffset = 0x10;
 
 TagParseFn g_tagParse;
 CountryFn g_countryById;
@@ -60,14 +53,15 @@ struct ScanCall {
 };
 void CallScan(void* p) {
     auto* s = static_cast<ScanCall*>(p);
-    g_tagParse = (TagParseFn)core::Rel32(s->tagParse, 11, 5);
-    g_countryById = (CountryFn)core::Rel32(s->countryById, 4, 5);
+    g_tagParse = (TagParseFn)core::CallTarget(s->tagParse + 11);
+    g_countryById = (CountryFn)core::CallTarget(s->countryById + 4);
+    g_bufCtor = (BufCtor)core::CallTarget(s->memFile + 3);
+    g_memFileCtor = (MemFileCtor)core::CallTarget(s->memFile + 59);
     g_tagName = (TagNameFn)s->tagName;
     g_writerCtor = (WriterCtor)s->writerCtor;
-    g_bufCtor = (BufCtor)core::Rel32(s->memFile + 3, 1, 5);
-    g_memFileCtor = (MemFileCtor)core::Rel32(s->memFile + 59, 1, 5);
     s->gamestate = (uint8_t**)core::Rel32(s->tagName + 6, 3, 8);
-    s->ok = true;
+    s->ok = core::InText((void*)g_tagParse) && core::InText((void*)g_countryById) &&
+            core::InText((void*)g_bufCtor) && core::InText((void*)g_memFileCtor);
 }
 
 struct PlayerCall {
@@ -83,7 +77,7 @@ void CallPlayer(void* p) {
     if (id < 1) id = *(int*)(gs + kPlayerIdAltOffset);
     if (id < 1) return;
     MsvcString* s = g_tagName(&id);
-    if (!s || s->size == 0 || s->size > 7) return;
+    if (!s || s->size != 3) return;
     r->size = s->size;
     memcpy(r->tag, s->cap > 15 ? s->ptr : s->buf, s->size);
     r->tag[s->size] = 0;
@@ -134,8 +128,6 @@ struct WriteCall {
     void* alloc;
     double ms;
     long long partialSize;
-    char tail[kTailBytes];
-    size_t tailSize;
 };
 void CallWrite(void* p) {
     auto* w = static_cast<WriteCall*>(p);
@@ -172,13 +164,8 @@ void CallWrite(void* p) {
 void CallPartial(void* p) {
     auto* w = static_cast<WriteCall*>(p);
     if (w->stage < 1) return;
-    char* data = *(char**)w->buffer;
     int size = *(int*)(w->buffer + kBufferSizeOffset);
-    if (!data || size <= 0) return;
-    w->partialSize = size;
-    size_t n = (size_t)size < kTailBytes ? (size_t)size : kTailBytes;
-    memcpy(w->tail, data + size - n, n);
-    w->tailSize = n;
+    if (size > 0) w->partialSize = size;
 }
 
 struct Copy {
@@ -200,57 +187,14 @@ void CallFree(void* p) {
     ((FreeFn)(*(void***)f->alloc)[2])(f->alloc, f->data);
 }
 
-struct SlotCall {
-    void* obj;
-    char className[128];
-    long long slots[kVtableCount];
-    uint8_t* base;
-    void* slot1;
-    bool hasClass;
-    bool ok;
-};
-void CallSlots(void* p) {
-    auto* s = static_cast<SlotCall*>(p);
-    if (!*g_gamestate) return;
-    s->obj = *g_gamestate;
-    void** vt = *(void***)s->obj;
-    s->slot1 = vt[kVtableSaveBaseSlot];
-    for (int i = 0; i < kVtableCount; i++) s->slots[i] = (uint8_t*)vt[i] - s->base;
-    uint8_t* locator = (uint8_t*)vt[-1];
-    if (*(int*)locator != 1) {
-        s->ok = true;
-        return;
-    }
-    uint8_t* imageBase = locator - *(int*)(locator + kLocatorSelfOffset);
-    uint8_t* typeDescriptor = imageBase + *(int*)(locator + kLocatorTypeDescriptorOffset);
-    size_t n = 0;
-    while (n + 1 < sizeof s->className && typeDescriptor[kTypeDescriptorNameOffset + n] != 0) {
-        s->className[n] = (char)typeDescriptor[kTypeDescriptorNameOffset + n];
-        n++;
-    }
-    s->className[n] = 0;
-    s->hasClass = n > 0;
-    s->ok = true;
-}
-
 struct WriteResult {
     bool attempted;
     bool ok;
     std::string text;
     double ms;
     long long partialSize;
-    std::string tail;
     std::string error;
 };
-
-std::string Printable(const char* s, size_t n) {
-    std::string out;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        out += (c < 0x20 || c == 0x7f) ? '?' : (char)c;
-    }
-    return out;
-}
 
 bool Guard(void (*fn)(void*), void* ctx, DWORD* code) { return core::Guarded(fn, ctx, code); }
 
@@ -280,15 +224,13 @@ void WriteObject(void* obj, int depth, long long maxBytes, WriteResult* r) {
     r->ok = false;
     if (!Guard(CallWrite, &call, &code)) {
         r->attempted = call.attempted;
-        DWORD partialCode = 0;
-        Guard(CallPartial, &call, &partialCode);
+        Guard(CallPartial, &call, &code);
         r->partialSize = call.partialSize;
-        r->tail = Printable(call.tail, call.tailSize);
         char msg[160];
         snprintf(msg, sizeof msg, "exception %#lx while the game wrote the object; wrote %lld bytes",
                  (unsigned long)code, call.partialSize);
         r->error = msg;
-        core::Log("%s; tail: %s", msg, r->tail.c_str());
+        core::Log("%s", msg);
         return;
     }
     r->attempted = call.attempted;
@@ -317,23 +259,6 @@ void WriteObject(void* obj, int depth, long long maxBytes, WriteResult* r) {
     r->ok = true;
 }
 
-std::string JsonString(const std::string& s) {
-    std::string out = "\"";
-    for (unsigned char c : s) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += (char)c;
-        } else if (c < 0x20) {
-            char buf[8];
-            snprintf(buf, sizeof buf, "\\u%04x", c);
-            out += buf;
-        } else {
-            out += (char)c;
-        }
-    }
-    return out + "\"";
-}
-
 }  // namespace
 
 bool Init() {
@@ -350,17 +275,17 @@ bool Init() {
     DWORD code = 0;
     auto job = [&] { CallScan(&scan); };
     if (!core::Guarded(job, &code) || !scan.ok) {
-        core::Log("data: reading the patterns raised exception %#lx", (unsigned long)code);
+        core::Log("data: reading the patterns raised exception %#lx or targets lie outside the image",
+                  (unsigned long)code);
         return false;
     }
-    g_writerCtor = (WriterCtor)writerCtor;
     g_gamestate = scan.gamestate;
     g_ready = true;
-    core::Log("data: tagParse=hoi4+%#llx countryById=hoi4+%#llx tagName=hoi4+%#llx gamestate=hoi4+%#llx writerCtor=hoi4+%#llx",
+    core::Log("data: tagParse=hoi4+%#llx countryById=hoi4+%#llx bufCtor=hoi4+%#llx memFileCtor=hoi4+%#llx",
               (unsigned long long)((uint8_t*)g_tagParse - core::Base()),
               (unsigned long long)((uint8_t*)g_countryById - core::Base()),
-              (unsigned long long)(tagName - core::Base()), (unsigned long long)((uint8_t*)g_gamestate - core::Base()),
-              (unsigned long long)(writerCtor - core::Base()));
+              (unsigned long long)((uint8_t*)g_bufCtor - core::Base()),
+              (unsigned long long)((uint8_t*)g_memFileCtor - core::Base()));
     return true;
 }
 
@@ -379,7 +304,7 @@ bool Player(std::string* tag, std::string* err) {
         *err = msg;
         return false;
     }
-    if (!call.ok) {
+    if (!call.ok || !core::ValidNationTag(call.tag)) {
         *err = "player not known yet";
         return false;
     }
@@ -394,7 +319,7 @@ bool Country(const std::string& tag, std::string* out, double* ms, std::string* 
     }
     std::string player;
     if (!Player(&player, err)) return false;
-    if (tag != player) {
+    if (!core::ValidNationTag(tag.c_str()) || tag != player) {
         *err = "not allowed";
         return false;
     }
@@ -404,80 +329,10 @@ bool Country(const std::string& tag, std::string* out, double* ms, std::string* 
     WriteObject(country, kCountryDepth, kMaxCountryBytes, &r);
     if (!r.ok) {
         *err = r.error;
-        if (r.attempted) *err += "; tail: " + r.tail;
         return false;
     }
     *out = std::move(r.text);
     *ms = r.ms;
-    return true;
-}
-
-bool World(const std::wstring& path, std::string* json, std::string* err) {
-    if (!g_ready) {
-        *err = "data module unavailable";
-        return false;
-    }
-    SlotCall slots{};
-    slots.base = core::Base();
-    DWORD code = 0;
-    if (!Guard(CallSlots, &slots, &code) || !slots.ok) {
-        *err = "no game state";
-        return false;
-    }
-    std::string reason;
-    void* country = nullptr;
-    std::string player;
-    bool attempted = false;
-    WriteResult r;
-    if (!Player(&player, &reason)) {
-        reason = "player unknown: " + reason;
-    } else if (!LookupCountry(player, &country, &reason)) {
-        reason = "player country unknown: " + reason;
-    } else if (slots.slot1 != g_writableSlot1) {
-        reason = "gamestate slot 1 differs from a country's; whole-game write not attempted";
-    } else {
-        WriteObject(slots.obj, kWorldDepth, kMaxWorldBytes, &r);
-        attempted = r.attempted;
-        if (!r.ok) reason = r.error;
-    }
-    bool ok = attempted && r.ok;
-    std::string fileErr;
-    if (ok) {
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) {
-            fileErr = "cannot open output file";
-            ok = false;
-        } else {
-            size_t written = fwrite(r.text.data(), 1, r.text.size(), f);
-            fclose(f);
-            if (written != r.text.size()) {
-                fileErr = "short write to output file";
-                ok = false;
-            }
-        }
-    }
-    std::string error = !fileErr.empty() ? fileErr : reason;
-
-    std::string j = "{";
-    j += "\"class\": " + (slots.hasClass ? JsonString(slots.className) : std::string("null"));
-    j += ", \"slots\": [";
-    for (int i = 0; i < kVtableCount; i++) {
-        if (i) j += ", ";
-        char buf[24];
-        snprintf(buf, sizeof buf, "\"0x%llx\"", (unsigned long long)slots.slots[i]);
-        j += buf;
-    }
-    j += "]";
-    j += std::string(", \"attempted\": ") + (attempted ? "true" : "false");
-    j += std::string(", \"ok\": ") + (ok ? "true" : "false");
-    char msBuf[32];
-    snprintf(msBuf, sizeof msBuf, "%.3f", r.ms);
-    j += ", \"ms\": " + std::string(msBuf);
-    j += ", \"size\": " + std::to_string(ok ? r.text.size() : 0);
-    j += ", \"partial_size\": " + std::to_string(r.partialSize);
-    j += ", \"tail\": " + JsonString(r.tail);
-    j += ", \"error\": " + (error.empty() ? std::string("null") : JsonString(error));
-    *json = j + "}";
     return true;
 }
 

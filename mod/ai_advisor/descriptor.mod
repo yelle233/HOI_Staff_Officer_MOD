@@ -1,5 +1,5 @@
-name="随军参谋（第 0 步测试包）"
-version="0.1.0-probe"
+name="随军参谋（Staff Officer）"
+version="0.2.0"
 tags={
 	"Interface"
 }

@@ -14,15 +14,6 @@ guiTypes = {
 			shortcut = "ALT+C"
 			pdx_tooltip = "AI_ADVISOR_TOGGLE_TIP"
 		}
-
-		buttonType = {
-			name = "ai_advisor_ironman"
-			position = { x = 0 y = 0 }
-			quadTextureSprite = "GFX_button_94x31"
-			buttonText = "AI_ADVISOR_TITLE"
-			buttonFont = "hoi_16mbs"
-			pdx_tooltip = "AI_ADVISOR_IRONMAN_TIP"
-		}
 	}
 
 	containerWindowType = {

@@ -1,9 +1,8 @@
 #include "server.h"
 
+#include <sddl.h>
 #include <cstdio>
-#include <deque>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,21 +14,21 @@ namespace server {
 namespace {
 
 const char* const kPipeName = "\\\\.\\pipe\\hoi4_ai_advisor";
-const char* const kPluginVersion = "0.1.0";
+const char* const kPluginVersion = "0.2.0";
+const char* const kBoxName = "ai_advisor_input";
+const size_t kMaxRequestBytes = 16 * 1024;
 const int kMaxPerFrame = 8;
 const DWORD kReplyTimeoutMs = 15000;
-const DWORD kWorldTimeoutMs = 120000;
 const char kSep = '\x1f';
 
 struct Job {
     std::string request;
     std::string reply;
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    ~Job() { CloseHandle(done); }
+    ~Job() { if (done) CloseHandle(done); }
 };
 
-std::mutex g_queueLock;
-std::deque<std::shared_ptr<Job>> g_queue;
+core::PendingJobs<std::shared_ptr<Job>> g_queue;
 volatile DWORD g_frameThread = 0;
 volatile HWND g_hwnd = nullptr;
 volatile bool g_presentHooked = false;
@@ -59,13 +58,6 @@ std::string Utf8FromWide(const wchar_t* w) {
     return out;
 }
 
-std::wstring WideFromUtf8(const std::string& s) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring out(n, L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &out[0], n);
-    return out;
-}
-
 std::string JsonString(const std::string& s) {
     std::string out = "\"";
     for (unsigned char c : s) {
@@ -88,15 +80,14 @@ std::string JsonOrNull(const char* s) { return s ? JsonString(s) : std::string("
 std::string StatusJson() {
     wchar_t exePath[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::string language;
-    bool hasLanguage = text::Language(&language);
 
     std::string j = "{";
     j += "\"version\": " + JsonOrNull(core::GameVersion());
     j += ", \"plugin\": " + JsonString(kPluginVersion);
+    j += ", \"supported\": " + std::string(core::SupportedProcess() ? "true" : "false");
     j += ", \"exe\": " + JsonString(Utf8FromWide(exePath));
     j += ", \"pid\": " + std::to_string(GetCurrentProcessId());
-    j += ", \"language\": " + (hasLanguage ? JsonString(language) : std::string("null"));
+    j += ", \"language\": null";
     j += ", \"modules\": {\"text\": " + std::string(text::Ready() ? "true" : "false");
     j += ", \"box\": " + std::string(text::BoxReady() ? "true" : "false");
     j += ", \"data\": " + std::string(data::Ready() ? "true" : "false") + "}";
@@ -135,20 +126,20 @@ std::string Dispatch(const std::string& request) {
         return Ok(hex);
     }
     if (cmd == "box.get") {
-        if (!has(1)) return Err("usage: box.get NAME");
+        if (!has(1) || f[1] != kBoxName) return Err("box not allowed");
         if (!text::BoxReady()) return Err("box module unavailable");
         std::string utf8;
         if (!text::BoxGet(f[1], &utf8)) return Err("not seen");
         return Ok(utf8);
     }
     if (cmd == "box.clear") {
-        if (!has(1)) return Err("usage: box.clear NAME");
+        if (!has(1) || f[1] != kBoxName) return Err("box not allowed");
         if (!text::BoxReady()) return Err("box module unavailable");
         if (!text::BoxClear(f[1])) return Err("box not open");
         return Ok("");
     }
     if (cmd == "submit.poll") {
-        if (!has(1)) return Err("usage: submit.poll NAME");
+        if (!has(1) || f[1] != kBoxName) return Err("box not allowed");
         if (!text::BoxReady()) return Err("box module unavailable");
         std::string utf8;
         if (!text::TakeSubmit(f[1], &utf8)) return Err("empty");
@@ -170,13 +161,6 @@ std::string Dispatch(const std::string& request) {
         snprintf(msText, sizeof msText, "%.3f", ms);
         return Ok(std::string(msText) + kSep + out);
     }
-    if (cmd == "world") {
-        if (!has(1)) return Err("usage: world PATH");
-        if (!data::Ready()) return Err("data module unavailable");
-        std::string json, err;
-        if (!data::World(WideFromUtf8(f[1]), &json, &err) && json.empty()) return Err(err);
-        return Ok(json);
-    }
     return Err("unknown command");
 }
 
@@ -192,12 +176,11 @@ std::string HandleRequest(const std::string& request) {
 
     auto job = std::make_shared<Job>();
     job->request = request;
-    {
-        std::lock_guard<std::mutex> lock(g_queueLock);
-        g_queue.push_back(job);
+    if (!job->done || !g_queue.Push(job)) return Err("busy");
+    if (WaitForSingleObject(job->done, kReplyTimeoutMs) != WAIT_OBJECT_0) {
+        g_queue.Cancel(job);
+        return Err("timeout");
     }
-    DWORD timeout = f[0] == "world" ? kWorldTimeoutMs : kReplyTimeoutMs;
-    if (WaitForSingleObject(job->done, timeout) != WAIT_OBJECT_0) return Err("timeout");
     return job->reply;
 }
 
@@ -206,16 +189,26 @@ DWORD WINAPI ClientThread(void* p) {
     std::string req;
     char buf[4096];
     DWORD got = 0;
+    bool tooLarge = false;
     for (;;) {
         BOOL ok = ReadFile(pipe, buf, sizeof buf, &got, nullptr);
         if (got) req.append(buf, got);
+        if (req.size() > kMaxRequestBytes) {
+            tooLarge = true;
+            break;
+        }
         if (ok) break;
         if (GetLastError() != ERROR_MORE_DATA) {
             req.clear();
             break;
         }
     }
-    if (!req.empty()) {
+    if (tooLarge) {
+        std::string reply = Err("request too large");
+        DWORD wrote = 0;
+        WriteFile(pipe, reply.data(), (DWORD)reply.size(), &wrote, nullptr);
+        FlushFileBuffers(pipe);
+    } else if (!req.empty()) {
         std::string reply = HandleRequest(req);
         DWORD wrote = 0;
         WriteFile(pipe, reply.data(), (DWORD)reply.size(), &wrote, nullptr);
@@ -226,11 +219,37 @@ DWORD WINAPI ClientThread(void* p) {
     return 0;
 }
 
-DWORD WINAPI PipeThread(void*) {
+PSECURITY_DESCRIPTOR g_pipeSecurity;
+
+bool BuildCurrentUserSecurity(SECURITY_ATTRIBUTES* sa) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    std::vector<BYTE> buffer(needed);
+    bool ok = needed > 0 && GetTokenInformation(token, TokenUser, buffer.data(), needed, &needed);
+    CloseHandle(token);
+    if (!ok) return false;
+    LPWSTR sid = nullptr;
+    auto* user = reinterpret_cast<TOKEN_USER*>(buffer.data());
+    if (!ConvertSidToStringSidW(user->User.Sid, &sid)) return false;
+    std::wstring sddl = std::wstring(L"D:P(A;;GA;;;") + sid + L")";
+    LocalFree(sid);
+    ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &g_pipeSecurity,
+                                                              nullptr) != FALSE;
+    if (!ok) return false;
+    sa->nLength = sizeof(SECURITY_ATTRIBUTES);
+    sa->lpSecurityDescriptor = g_pipeSecurity;
+    sa->bInheritHandle = FALSE;
+    return true;
+}
+
+DWORD WINAPI PipeThread(void* p) {
+    auto* sa = static_cast<SECURITY_ATTRIBUTES*>(p);
     for (;;) {
         HANDLE pipe = CreateNamedPipeA(kPipeName, PIPE_ACCESS_DUPLEX,
                                        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                       PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, nullptr);
+                                       PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, sa);
         if (pipe == INVALID_HANDLE_VALUE) {
             core::Log("CreateNamedPipe failed: %lu", GetLastError());
             Sleep(2000);
@@ -250,7 +269,12 @@ DWORD WINAPI PipeThread(void*) {
 }  // namespace
 
 bool Start() {
-    HANDLE h = CreateThread(nullptr, 0, PipeThread, nullptr, 0, nullptr);
+    static SECURITY_ATTRIBUTES sa = {};
+    if (!BuildCurrentUserSecurity(&sa)) {
+        core::Log("pipe not started: cannot build a current-user security descriptor (error %lu)", GetLastError());
+        return false;
+    }
+    HANDLE h = CreateThread(nullptr, 0, PipeThread, &sa, 0, nullptr);
     if (!h) {
         core::Log("pipe thread failed: %lu", GetLastError());
         return false;
@@ -269,13 +293,8 @@ void SetPresentHooked(bool hooked) { g_presentHooked = hooked; }
 
 void RunQueued() {
     for (int i = 0; i < kMaxPerFrame; i++) {
-        std::shared_ptr<Job> job;
-        {
-            std::lock_guard<std::mutex> lock(g_queueLock);
-            if (g_queue.empty()) return;
-            job = g_queue.front();
-            g_queue.pop_front();
-        }
+        auto job = g_queue.Pop();
+        if (!job) return;
         RunJob(job);
     }
 }

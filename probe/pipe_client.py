@@ -10,7 +10,8 @@ OPEN_EXISTING = 3
 INVALID_HANDLE = ctypes.c_void_p(-1).value
 ERROR_MORE_DATA = 234
 ERROR_PIPE_BUSY = 231
-ERROR_BROKEN_PIPE = 109
+PIPE_READMODE_MESSAGE = 0x2
+MAX_REPLY_BYTES = 65 * 1024 * 1024
 READ_CHUNK = 65536
 
 
@@ -50,6 +51,9 @@ class PipeTransport:
                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         wait_pipe = kernel32.WaitNamedPipeW
         wait_pipe.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        set_state = kernel32.SetNamedPipeHandleState
+        set_state.restype = wintypes.BOOL
+        set_state.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.c_void_p]
         read_file = kernel32.ReadFile
         read_file.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
                               ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
@@ -67,24 +71,27 @@ class PipeTransport:
             if not handle or handle == INVALID_HANDLE:
                 raise ProbeError("pipe unavailable (error %d)" % ctypes.get_last_error())
         try:
+            mode = wintypes.DWORD(PIPE_READMODE_MESSAGE)
+            if not set_state(handle, ctypes.byref(mode), None, None):
+                raise ProbeError("cannot set message read mode (error %d)" % ctypes.get_last_error())
             written = wintypes.DWORD(0)
             buf = ctypes.create_string_buffer(data, len(data))
             if not write_file(handle, buf, len(data), ctypes.byref(written), None):
                 raise ProbeError("write failed (error %d)" % ctypes.get_last_error())
+            if written.value != len(data):
+                raise ProbeError("write failed (incomplete request)")
             out = bytearray()
             chunk = ctypes.create_string_buffer(READ_CHUNK)
             while True:
                 got = wintypes.DWORD(0)
                 ok = read_file(handle, chunk, READ_CHUNK, ctypes.byref(got), None)
                 out += chunk.raw[: got.value]
+                if len(out) > MAX_REPLY_BYTES:
+                    raise ProbeError("reply too large")
                 if ok:
-                    break
+                    return bytes(out)
                 code = ctypes.get_last_error()
-                if code == ERROR_MORE_DATA:
-                    continue
-                if code == ERROR_BROKEN_PIPE:
-                    break
-                raise ProbeError("read failed (error %d)" % code)
-            return bytes(out)
+                if code != ERROR_MORE_DATA:
+                    raise ProbeError("read failed (error %d)" % code)
         finally:
             close(handle)

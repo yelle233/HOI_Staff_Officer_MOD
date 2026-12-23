@@ -1,7 +1,9 @@
+import ctypes
 import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -100,7 +102,7 @@ def test_multiplayer_uses_last_launch_line():
 
 def test_launch_lines_are_capped():
     text = "\n".join("Launching SINGLEPLAYER-game %d" % i for i in range(30))
-    assert len(probe.launch_lines(text)) == probe.LAUNCH_LINES_MAX
+    assert probe.launch_lines(text) == ["Launching SINGLEPLAYER-game"] * probe.LAUNCH_LINES_MAX
 
 
 def test_client_returns_body_and_raises_on_err():
@@ -233,7 +235,7 @@ def test_missing_patterns_counts_ambiguity_and_either_box_dtor():
     scan["loc_loader"] = {"rva": None, "count": 2}
     scan["box_dtor_old"] = {"rva": None, "count": 0}
     assert probe.missing_patterns(scan) == ["loc_loader", "box_dtor/box_dtor_old"]
-    assert probe.missing_message(2) == "有 2 项没有识别，请把游戏目录里的 hoi4.exe 也发给开发者"
+    assert probe.missing_message(2) == "有 2 项没有识别，请核对游戏版本，勿发送游戏程序、日志或存档"
 
 
 def test_new_report_name_never_reuses_existing(tmp_path):
@@ -264,6 +266,7 @@ def make_game(tmp_path, exe_name="hoi4.exe", with_icons=True):
 
 ALL_PATTERNS = ["loc_loader", "localize", "tag_parse", "country_by_id", "tag_name", "writer_ctor", "mem_file",
                 "box_insert", "box_set", "box_dtor", "box_dtor_old"]
+FAKE_COUNTRY = "\tGER={\n\tgold=1\n\tname=测试\n\t}"
 
 
 def full_scan(bad=None):
@@ -311,14 +314,9 @@ def fake_game(game, *, modules_text=True, encoding_seq=None, questions=(), playe
     def poll(_):
         return "OK\x1f" + state["questions"].pop(0) if state["questions"] else "ERR\x1fempty"
 
-    def world(fields):
-        return "OK\x1f" + json.dumps({"class": ".?AVCGameState@@", "attempted": True, "ok": True, "ms": 1.0,
-                                      "size": 10, "partial_size": 0, "tail": "", "error": None, "slots": []})
-
     responses = {
         "status": status, "loc.hex": loc_hex, "player": player, "loc.set": loc_set,
-        "submit.poll": poll, "country": lambda f: "OK\x1f12.500\x1f\tGER={\n\tgold=1\n\t}",
-        "world": world,
+        "submit.poll": poll, "country": "OK\x1f12.500\x1f" + FAKE_COUNTRY,
     }
     return FakeTransport(responses), state
 
@@ -337,9 +335,15 @@ def test_session_full_flow_single_player(tmp_path):
                         "single", sleep=no_sleep, notify=quiet, max_polls=3)
     assert session.ready and session.error is None
     assert (tmp_path / "rep.zip").is_file()
-    assert "gold=1" not in (tmp_path / "rep" / "summary.txt").read_text(encoding="utf-8")
-    assert json.loads((tmp_path / "rep" / "world.json").read_text(encoding="utf-8"))["attempted"] is True
-    assert (tmp_path / "rep" / "country.txt").read_text(encoding="utf-8").startswith("\tGER")
+    summary = (tmp_path / "rep" / "summary.txt").read_text(encoding="utf-8")
+    event = session.events[0]
+    assert "第 1 次提问 " + event["time"] in summary.splitlines()
+    assert "question" not in event
+    assert event["country"] == {"ms": 12.5, "size": len(FAKE_COUNTRY.encode("utf-8"))}
+    assert "gold=1" not in summary
+    assert transport.calls("world") == []
+    assert not list((tmp_path / "rep").glob("world*"))
+    assert not (tmp_path / "rep" / "country.txt").exists()
     last = state["log"][-1].decode("utf-8")
     assert last.startswith("为什么打不动？\\n")
     assert b"\xc2\xa3supply_texticon " in state["log"][-1]
@@ -352,21 +356,19 @@ def test_session_full_flow_single_player(tmp_path):
     assert (tmp_path / "rep" / "markers.json").is_file()
 
 
-def test_session_skips_world_when_multiplayer_chosen_or_logged(tmp_path):
-    game = make_game(tmp_path)
-    transport, _ = fake_game(game, questions=["提问"])
-    session = probe.run(pipe_client.Client(transport), tmp_path / "rep", tmp_path / "rep.zip",
-                        write_log(tmp_path, "Launching SINGLEPLAYER-game\n"), "multi",
-                        sleep=no_sleep, notify=quiet, max_polls=2)
+@pytest.mark.parametrize("mode", ["single", "multi"])
+@pytest.mark.parametrize("log", ["Launching SINGLEPLAYER-game\n", "Launching MULTIPLAYER-game\n", ""])
+def test_no_mode_ever_requests_world_or_writes_world_files(tmp_path, mode, log):
+    transport, _ = fake_game(make_game(tmp_path), questions=["提问"])
+    rep = tmp_path / "rep"
+    session = probe.run(pipe_client.Client(transport), rep, tmp_path / "rep.zip", write_log(tmp_path, log),
+                        mode, sleep=no_sleep, notify=quiet, max_polls=2)
     assert transport.calls("world") == []
-    assert "多人" in session.events[0]["world"]["skipped"]
-
-    transport2, _ = fake_game(game, questions=["提问"])
-    session2 = probe.run(pipe_client.Client(transport2), tmp_path / "rep2", tmp_path / "rep2.zip",
-                         write_log(tmp_path, "Launching MULTIPLAYER-game\n"), "single",
-                         sleep=no_sleep, notify=quiet, max_polls=2)
-    assert transport2.calls("world") == []
-    assert "游戏日志" in session2.events[0]["world"]["skipped"]
+    assert not list(rep.rglob("world*"))
+    assert "world" not in session.events[0]
+    assert "整局" not in (rep / "summary.txt").read_text(encoding="utf-8")
+    with ZipFile(tmp_path / "rep.zip") as archive:
+        assert not any(Path(name).name.startswith("world") for name in archive.namelist())
 
 
 def test_session_rereads_player_on_every_question(tmp_path):
@@ -446,18 +448,60 @@ def test_zip_is_rebuilt_after_each_question(tmp_path, monkeypatch):
     assert len(zips) >= 3
 
 
-def test_plugin_log_and_launch_lines_go_into_report(tmp_path):
+def test_private_content_stays_out_of_reports_archive_and_events(tmp_path):
     game = make_game(tmp_path)
-    home = str(tmp_path / "Alice")
-    (game / "hoi4_ai_advisor.log").write_text("loaded from " + home + "\\hoi4.exe\n", encoding="utf-8")
-    transport, _ = fake_game(game)
-    log = write_log(tmp_path, "Launching SINGLEPLAYER-game A\nnoise\nLaunching SINGLEPLAYER-game B\n")
-    probe.run(pipe_client.Client(transport), tmp_path / "rep", tmp_path / "rep.zip", log, "single",
-              sleep=no_sleep, notify=quiet, max_polls=1, home=home)
-    plugin_log = (tmp_path / "rep" / "plugin_log.txt").read_text(encoding="utf-8")
-    assert home not in plugin_log and "~" in plugin_log
-    launches = (tmp_path / "rep" / "game_log_launch.txt").read_text(encoding="utf-8")
-    assert launches.count("Launching") == 2
+    question = "PRIVATE_QUESTION_9de7"
+    (game / "hoi4_ai_advisor.log").write_text("PRIVATE_PLUGIN_9de7\n", encoding="utf-8")
+    log = write_log(tmp_path, "[PRIVATE_GAME_9de7] Launching MULTIPLAYER-game PRIVATE_GAME_9de7\n"
+                    "Launching unrelated PRIVATE_GAME_9de7\nLaunching SINGLEPLAYER-game PRIVATE_GAME_9de7\n")
+    transport, state = fake_game(game, questions=[question])
+    rep = tmp_path / "rep"
+    session = probe.run(pipe_client.Client(transport), rep, tmp_path / "rep.zip", log, "single",
+                        sleep=no_sleep, notify=quiet, max_polls=1)
+    assert state["log"][-1].decode("utf-8").startswith(question + "\\n")
+    assert transport.calls("country") == [["country", "GER"]]
+
+    def check(name, data):
+        assert Path(name).name not in {"country.txt", "plugin_log.txt"}
+        for secret in (question, "gold=1", "PRIVATE_PLUGIN_9de7", "PRIVATE_GAME_9de7"):
+            assert secret not in name
+            assert secret.encode("utf-8") not in data, name
+
+    check("events", json.dumps(session.events).encode("utf-8"))
+    for path in rep.rglob("*"):
+        if path.is_file():
+            check(str(path.relative_to(rep)), path.read_bytes())
+    with ZipFile(tmp_path / "rep.zip") as archive:
+        assert archive.namelist()
+        for member in archive.infolist():
+            check(member.filename, archive.read(member))
+    assert (rep / "game_log_launch.txt").read_text(encoding="utf-8").splitlines() == [
+        "Launching MULTIPLAYER-game", "Launching SINGLEPLAYER-game",
+    ]
+
+
+@pytest.mark.parametrize("body", ["PRIVATE_MS\x1fgold=1", "12.5", "NaN\x1fgold=1", "inf\x1fgold=1"])
+def test_invalid_country_timing_is_omitted(tmp_path, body):
+    transport, _ = fake_game(make_game(tmp_path), questions=["提问"])
+    transport.replies["country"] = "OK\x1f" + body
+    session = probe.run(pipe_client.Client(transport), tmp_path / "rep", tmp_path / "rep.zip", None,
+                        "single", sleep=no_sleep, notify=quiet, max_polls=1)
+    assert "country" not in session.events[0]
+    assert "PRIVATE_MS" not in (tmp_path / "rep" / "summary.txt").read_text(encoding="utf-8")
+
+
+def test_notes_do_not_include_raw_errors(tmp_path):
+    def fail(_):
+        raise OSError("PRIVATE_OS_ERROR")
+
+    transport = FakeTransport({"status": "ERR\x1fPRIVATE_STATUS", "submit.poll": fail,
+                               "loc.set": "ERR\x1fPRIVATE_SET", "player": fail})
+    session = probe.Session(pipe_client.Client(transport), Report(tmp_path / "rep"), None, "single")
+    session._refresh_status()
+    session.poll()
+    session.handle_question("提问")
+    assert "PRIVATE_" not in str(session.notes)
+    assert "PRIVATE_" not in (tmp_path / "rep" / "summary.txt").read_text(encoding="utf-8")
 
 
 def test_markers_and_gb_encoding_drive_the_log_bytes(tmp_path):
@@ -486,10 +530,11 @@ def test_markers_and_gb_encoding_drive_the_log_bytes(tmp_path):
 def test_wait_for_status_gives_up_after_timeout_with_message():
     class Dead:
         def exchange(self, data):
-            return b"ERR\x1fdead"
+            return b"ERR\x1fPRIVATE_ERROR"
 
-    with pytest.raises(pipe_client.ProbeError, match="插件没有响应"):
+    with pytest.raises(pipe_client.ProbeError, match="插件没有响应") as error:
         probe.wait_for_status(pipe_client.Client(Dead()), sleep=no_sleep, notify=quiet, timeout=3)
+    assert "PRIVATE_ERROR" not in str(error.value)
 
 
 def installer_setup(tmp_path, monkeypatch, foreign_mod):
@@ -497,7 +542,8 @@ def installer_setup(tmp_path, monkeypatch, foreign_mod):
     src = base / "payload" / "mod" / "ai_advisor"
     (src / "interface").mkdir(parents=True)
     (src / "descriptor.mod").write_text('name="随军参谋（第 0 步测试包）"\nversion="0.1.0"\n', encoding="utf-8")
-    (base / "payload" / modinstall.PLUGIN_DLL).write_bytes(b"MZ" + modinstall.MARKER.encode("utf-16-le"))
+    marker = (modinstall.MARKER + " probe plugin\0").encode("utf-16-le")
+    (base / "payload" / modinstall.PLUGIN_DLL).write_bytes(b"MZ" + marker)
     game = tmp_path / "game"
     game.mkdir()
     docs = tmp_path / "docs"
@@ -556,3 +602,109 @@ def test_foreign_xinput1_3_is_refused_and_untouched(tmp_path, monkeypatch, capsy
     (game / modinstall.PLUGIN_DLL).write_bytes(foreign)
     assert modinstall.main(["modinstall.py", "install"], base=base) == 5
     assert (game / modinstall.PLUGIN_DLL).read_bytes() == foreign
+
+
+class FakeKernel:
+    def __init__(self, reply, read_errors, set_state_ok=True, write_ok=True, write_count=None):
+        self.reply = reply
+        self.read_errors = list(read_errors)
+        self.position = 0
+        self.mode = None
+        self.set_state_ok = set_state_ok
+        self.write_ok = write_ok
+        self.write_count = write_count
+        self.written = b""
+        self.closed = False
+        self.last_error = 0
+        self.close_count = 0
+
+    def __getattr__(self, name):
+        if name == "CreateFileW":
+            return lambda *a: 7
+        if name == "SetNamedPipeHandleState":
+            def set_state(handle, mode_ref, a, b):
+                self.mode = mode_ref._obj.value
+                return 1 if self.set_state_ok else 0
+            return set_state
+        if name == "WriteFile":
+            def write(handle, buf, count, written_ref, _):
+                if self.write_count is not None:
+                    count = self.write_count
+                self.written = ctypes.string_at(buf, count)
+                written_ref._obj.value = count
+                return 1 if self.write_ok else 0
+            return write
+        if name == "ReadFile":
+            def read(handle, buf, size, got_ref, _):
+                if not self.read_errors:
+                    got_ref._obj.value = 0
+                    self.last_error = 109
+                    return 0
+                code = self.read_errors.pop(0)
+                count = min(size, len(self.reply) - self.position, 65536)
+                if code == 0:
+                    count = len(self.reply) - self.position
+                    count = min(count, size)
+                ctypes.memmove(buf, self.reply[self.position:self.position + count], count)
+                self.position += count
+                got_ref._obj.value = count
+                self.last_error = code
+                return 1 if code == 0 else 0
+            return read
+        if name == "WaitNamedPipeW":
+            return lambda *a: 0
+        if name == "CloseHandle":
+            def close(handle):
+                self.close_count += 1
+                self.closed = True
+                return 1
+            return close
+        raise AttributeError(name)
+
+
+def install_fake_kernel(monkeypatch, kernel):
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: kernel, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: kernel.last_error, raising=False)
+
+
+def test_pipe_uses_message_read_mode_and_returns_untruncated_reply(monkeypatch):
+    reply = b"OK\x1f" + b"x" * 70000
+    kernel = FakeKernel(reply, read_errors=[234, 0])
+    install_fake_kernel(monkeypatch, kernel)
+    assert pipe_client.PipeTransport().exchange(b"status") == reply
+    assert kernel.mode == 2
+    assert kernel.closed
+    assert kernel.written == b"status"
+
+
+def test_pipe_fails_when_message_mode_cannot_be_set(monkeypatch):
+    kernel = FakeKernel(b"OK\x1f", read_errors=[0], set_state_ok=False)
+    install_fake_kernel(monkeypatch, kernel)
+    with pytest.raises(pipe_client.ProbeError, match="message"):
+        pipe_client.PipeTransport().exchange(b"status")
+    assert kernel.close_count == 1
+
+
+def test_pipe_rejects_successful_short_write_before_reading(monkeypatch):
+    kernel = FakeKernel(b"OK\x1f", read_errors=[0], write_count=5)
+    install_fake_kernel(monkeypatch, kernel)
+    with pytest.raises(pipe_client.ProbeError, match="incomplete request"):
+        pipe_client.PipeTransport().exchange(b"status")
+    assert kernel.read_errors == [0]
+    assert kernel.close_count == 1
+
+
+def test_pipe_broken_mid_reply_is_an_error(monkeypatch):
+    kernel = FakeKernel(b"OK\x1f" + b"x" * 100, read_errors=[234])
+    install_fake_kernel(monkeypatch, kernel)
+    with pytest.raises(pipe_client.ProbeError):
+        pipe_client.PipeTransport().exchange(b"status")
+    assert kernel.close_count == 1
+
+
+def test_pipe_caps_reply_size(monkeypatch):
+    big = b"x" * (65 * 1024 * 1024 + 10)
+    kernel = FakeKernel(big, read_errors=[234] * 2000 + [0])
+    install_fake_kernel(monkeypatch, kernel)
+    with pytest.raises(pipe_client.ProbeError, match="too large"):
+        pipe_client.PipeTransport().exchange(b"status")

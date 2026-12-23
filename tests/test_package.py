@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -133,7 +134,11 @@ def test_wine_end_to_end_from_shipped_zip(tmp_path):
     reports = sorted(p for p in pkg.glob("report-*") if p.is_dir())
     assert len(reports) == 1 and reports[0].is_dir()
     summary = (reports[0] / "summary.txt").read_text(encoding="utf-8")
-    assert "插件版本：0.1.0" in summary
+    assert "插件版本：0.2.0" in summary
     assert "特征码（rva、出现次数）" in summary
     assert "文字模块不可用" in summary
     assert (pkg / (reports[0].name + ".zip")).is_file()
+    status = json.loads((reports[0] / "status.json").read_text(encoding="utf-8"))
+    assert status["supported"] is False
+    assert status["present"] is False
+    assert not any(status["modules"].values())

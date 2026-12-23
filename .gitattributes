@@ -1,0 +1,7 @@
+# These files ship verbatim in the Windows diagnostics archive.
+probe/*.bat -text whitespace=cr-at-eol
+probe/*.txt -text whitespace=cr-at-eol
+
+# Preserve the pinned upstream parser byte for byte, including its final blank line.
+advisor/copilot/*.py -text
+advisor/copilot/clausewitz.py whitespace=-blank-at-eof

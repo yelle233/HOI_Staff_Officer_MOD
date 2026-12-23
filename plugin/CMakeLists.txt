@@ -31,7 +31,7 @@ add_library(ai_advisor_version SHARED
     xinput1_3.def
 )
 set_target_properties(ai_advisor_version PROPERTIES OUTPUT_NAME "xinput1_3" PREFIX "")
-target_link_libraries(ai_advisor_version PRIVATE advisor_core minhook d3d11 dxgi user32 kernel32)
+target_link_libraries(ai_advisor_version PRIVATE advisor_core minhook d3d11 dxgi user32 kernel32 advapi32 imm32)
 target_link_options(ai_advisor_version PRIVATE -static)
 
 add_executable(host ${CMAKE_CURRENT_SOURCE_DIR}/../tests/native/host.cpp)

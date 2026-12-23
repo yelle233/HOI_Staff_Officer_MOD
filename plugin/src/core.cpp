@@ -196,6 +196,20 @@ bool InText(const void* p) {
 
 const char* GameVersion() { return g_gameVersion.empty() ? nullptr : g_gameVersion.c_str(); }
 
+bool SupportedGame(const char* version) {
+    return version && std::strcmp(version, "Operation Postern v1.20.2.1.0f3f") == 0;
+}
+
+#ifdef _WIN32
+bool SupportedProcess() {
+    wchar_t path[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    return _wcsicmp(slash ? slash + 1 : path, L"hoi4.exe") == 0 && SupportedGame(GameVersion());
+}
+#endif
+
 uint8_t* FindIn(uint8_t* from, uint8_t* to, const char* pattern, int* count) {
     int bytes[kMaxTokens];
     int n = 0;
@@ -254,6 +268,22 @@ uint8_t* Rel32(uint8_t* insn, int dispOffset, int insnLen) {
     int32_t disp;
     std::memcpy(&disp, insn + dispOffset, sizeof disp);
     return insn + insnLen + disp;
+}
+
+uint8_t* CallTarget(uint8_t* call) {
+    if (!call || *call != 0xE8) return nullptr;
+    return Rel32(call, 1, 5);
+}
+
+bool ValidNationTag(const char* tag) {
+    if (!tag || std::strlen(tag) != 3) return false;
+    if (!(tag[0] >= 'A' && tag[0] <= 'Z')) return false;
+    for (int i = 1; i < 3; i++) {
+        bool upper = tag[i] >= 'A' && tag[i] <= 'Z';
+        bool digit = tag[i] >= '0' && tag[i] <= '9';
+        if (!upper && !digit) return false;
+    }
+    return true;
 }
 
 namespace {

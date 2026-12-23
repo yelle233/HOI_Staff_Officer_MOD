@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "core.h"
 
@@ -31,13 +32,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     PrintModulePath(L"xinput1_3.dll");
 
     XINPUT_STATE_PROBE state = {};
     DWORD rc = XInputGetState(0, &state);
     printf("XInputGetState(0) = %lu (1167 = no controller; last error %lu)\n", (unsigned long)rc,
            (unsigned long)GetLastError());
+
+    // Windows OpenSSH sessions have no desktop for a DXGI swap chain.
+    if (argc == 2 && std::strcmp(argv[1], "--pipe-only") == 0) {
+        puts("waiting for local pipe checks without DXGI");
+        fflush(stdout);
+        Sleep(8000);
+        return 0;
+    }
 
     DWORD code = 0;
     auto nullRead = [&] {
