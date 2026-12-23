@@ -51,10 +51,22 @@ EXPLICIT_TOPICS = (
 XP_BRANCHES = (("陆军", "army_experience"), ("空军", "air_experience"), ("海军", "navy_experience"))
 
 
+_XP_READING = re.compile(r"(?:请问|我(?:的|国)?|全国|现在|当前|目前)*(?:(陆军|海军|空军|三军|各军种)的?)?经验"
+                         r"(?:值|点(?:数)?)?(?:现在|目前)?(?:还有|还剩|剩下|剩|有|是)?(?:多少(?:点|点数)?|几点)?"
+                         r"(?:呢|啊|了)?[？?。!！]*")
+
+
+def direct_experience(question):
+    match = _XP_READING.fullmatch(re.sub(r"\s+", "", question))
+    if not match:
+        return []
+    return [key for name, key in XP_BRANCHES if match[1] in (name, None, "三军", "各军种")]
+
+
 def experience_fields(scoped):
-    if re.fullmatch(r"(?:我(?:的)?|现在|目前)?(?:三军|各军种)?经验(?:值|点)?(?:有|还剩|剩下)?(?:多少|几点)?[？?。!！]*",
-                    scoped.strip()):
-        return [key for _, key in XP_BRANCHES]
+    direct = direct_experience(scoped)
+    if direct:
+        return direct
     return [key for name, key in XP_BRANCHES if re.search(name + r"(?:的)?经验", scoped)
             or re.search(r"\b" + key.split("_")[0] + r" experience\b", scoped, re.I)]
 
@@ -82,7 +94,7 @@ def _read(country, tag):
 
     def put(key, n, *, low=0, high=1e12, scale=1):
         if _number(n) and low <= n <= high:
-            facts[key] = round(n * scale, 2)
+            facts[key] = n if key in ("political_power", "command_power", "manpower") else round(n * scale, 2)
 
     politics = country.block("politics") or country
     if politics is not country:

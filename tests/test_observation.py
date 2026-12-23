@@ -661,3 +661,52 @@ def test_chat_and_enemy_markers_block_a_local_read():
 
 def test_the_real_colon_labels_still_read_and_numbers_keep_their_colons():
     assert observe(FakeFrame(lines("我方进攻修正：", "渡河：-30%")), "这场为什么打不动", RESOLVE).percent == -30.0
+
+
+@pytest.mark.parametrize("question", ["进攻修正是什么意思", "进攻修正什么意思", "进攻修正怎么理解", "进攻修正怎么计算", "进攻修正机制", "进攻修正"])
+def test_definition_questions_never_crop_or_send_or_read_a_battle(question):
+    vision = Mock(return_value="-30%")
+    frame = token_frame("-3O%")
+    assert observe(frame, question, RESOLVE, vision) == Observation()
+    assert frame.crops == [] and vision.call_count == 0
+    assert observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%")), question, RESOLVE) == Observation()
+
+
+def test_a_specific_attack_modifier_question_still_reads_the_local_battle():
+    assert observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%")), "这个进攻修正为什么不对", RESOLVE).percent == -30.0
+
+
+def test_two_words_in_one_row_with_a_far_away_token_never_send():
+    vision = Mock(return_value="-30%")
+    rows = [[Word("我方进攻修正", (10, 0, 200, 20))], [Word("渡河", (10, 30, 60, 20)), Word("-3O%", (10, 390, 60, 20))]]
+    frame = FakeFrame(rows)
+    assert observe(frame, "这场为什么打不动", RESOLVE, vision) == Observation()
+    vision.assert_not_called()
+
+
+def test_a_denied_eligibility_check_stops_the_hotkey_before_any_grab():
+    backend = FakeBackend()
+    capture = Capture(42, GAME, backend=backend, threaded=False)
+    capture.__enter__()
+    grabs = []
+    backend.on_grab = lambda: grabs.append(1)
+    capture.eligible = lambda: False
+    press(capture, backend, "alt_c")
+    assert grabs == [] and capture.frame is None
+    capture.eligible = lambda: True
+    press(capture, backend, "alt_c")
+    assert grabs == [1] and capture.frame is not None
+    capture.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("question", ["这个进攻修正是什么意思", "渡河是什么", "地形是什么", "进攻修正是什么", "加成怎么理解"])
+def test_definition_questions_are_never_read_even_with_a_clear_local_reading(question):
+    vision = Mock(return_value="-30%")
+    assert observe(token_frame("-3O%"), question, RESOLVE, vision) == Observation()
+    vision.assert_not_called()
+    assert observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%")), question, RESOLVE) == Observation()
+
+
+def test_a_specific_battle_cause_question_still_reads_the_local_battle():
+    obs = observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%")), "这场战斗打不动的原因是什么？", RESOLVE)
+    assert obs.modifier == "渡河" and obs.percent == -30.0 and not obs.via_image

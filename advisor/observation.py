@@ -19,7 +19,9 @@ FRIENDLY = frozenset({"我方进攻修正", "我方部队", "己方进攻", "我
 OPPOSING = re.compile(r"敌方|敌军|对方|对手|enemy", re.I)
 ANCHORS = ("前置国策", "需要满足", "完成时间", "国策条件", "需要以下", "互斥")
 SPECIFIC = re.compile(r"这里为什么打不动|这场(?:战斗|进攻|战役|仗|防守|攻势|.{0,8}(?:打不动|打不过|怎么打|攻不下|打不赢|推不动|输了))|"
-                      r"当前战斗|进攻修正|这个战斗|(?:this|current) battle", re.I)
+                      r"当前战斗|(?:这(?:个|里|次)|当前|本场)(?:的)?进攻修正|这个战斗|(?:this|current) battle", re.I)
+DEFINITION = re.compile(r"是什么意思|什么意思|怎么理解|如何理解|怎么计算|怎么算|机制|定义|含义|科普|"
+                        r"(?:修正|加成|惩罚|减益|渡河|地形)是什么")
 GENERIC = re.compile(r"打不动")
 PERCENT = re.compile(r"-\d{1,3}(?:\.\d{1,2})?%")
 AMBIGUOUS = re.compile(r"-[0-9OoIl]{1,3}(?:\.[0-9OoIl]{1,2})?%")
@@ -52,6 +54,8 @@ def crop_fits(w, h):
 
 
 def battle_topic(question):
+    if DEFINITION.search(question):
+        return None
     if SPECIFIC.search(question):
         return "specific"
     if GENERIC.search(question):
@@ -185,7 +189,7 @@ def _cloud(frame, rows, vision):
     if any(other is not token_word and _touch(token_word.box, other.box) for other in words):
         return None
     for row in rows:
-        if not all(_across(a.box, b.box) for a, b in zip(row, row[1:])):
+        if not all(_across(a.box, b.box) and _stack(a.box, b.box) for a, b in zip(row, row[1:])):
             return None
     boxes = [_bounds(row) for row in rows]
     if not all(a[1] < b[1] and _stack(a, b) and _across(a, b) for a, b in zip(boxes, boxes[1:])):

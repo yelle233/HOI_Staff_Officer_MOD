@@ -241,6 +241,7 @@ class Capture:
         self.frame = None
         self.active = None
         self.pending = False
+        self.eligible = None
         self._last = {}
         self._thread = None
 
@@ -330,6 +331,8 @@ class Capture:
             if "alt_c" not in rising:
                 return
             self._drop()
+            if self.eligible is not None and not self.eligible():
+                return
             self.pending = True
             generation = self.epoch
         frame = self._grab(hwnd, now, generation)
@@ -339,6 +342,10 @@ class Capture:
             self.pending = False
             if frame is not None and not self.stop.is_set() and frame.valid():
                 self.frame, self.active = frame, (frame.hwnd, frame.expires)
+
+    def ticket(self):
+        with self.lock:
+            return self.epoch if self.frame is not None else None
 
     def take(self):
         with self.lock:

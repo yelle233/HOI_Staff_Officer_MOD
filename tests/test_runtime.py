@@ -1099,11 +1099,13 @@ def test_fuel_question_sends_only_fuel_from_a_populated_country(tmp_path):
 class FakeFrame:
     def __init__(self, rows, valid=True):
         self.rows, self._valid, self.hwnd, self.expires = rows, valid, 1, 0
+        self.epoch, self.reads = id(self), 0
 
     def valid(self):
         return self._valid
 
     def read(self):
+        self.reads += 1
         return self.rows if self._valid else []
 
     def crop(self, box):
@@ -1114,6 +1116,9 @@ class FakeCapture:
     def __init__(self, frames=()):
         self.frames = list(frames)
         self.takes = self.resets = self.entered = self.exited = 0
+
+    def ticket(self):
+        return self.frames[0].epoch if self.frames else None
 
     def __enter__(self):
         self.entered += 1
@@ -1169,7 +1174,7 @@ def visible_ctx(tmp_path, *, settings=None, frame=None, log=SINGLE, countries=No
     ctx = make(tmp_path, settings_text=settings or vision_settings(), model="-30%",
                countries=countries or {"GER": "command_power=9"}, log=log)
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([frame] if frame else [])
+    arm(ctx, FakeCapture([frame] if frame else []))
     return ctx
 
 
@@ -1204,8 +1209,8 @@ def test_revoking_consent_during_the_crop_sends_nothing(tmp_path):
 
 def test_player_change_during_the_read_sends_nothing(tmp_path):
     ctx = visible_ctx(tmp_path, frame=None)
-    ctx.session.capture = FakeCapture([VisionFrame(battle_rows("渡河", "-3O%"),
-                                                   on_read=lambda: ctx.state.update(player="FRA"))])
+    arm(ctx, FakeCapture([VisionFrame(battle_rows("渡河", "-3O%"),
+                                                   on_read=lambda: ctx.state.update(player="FRA"))]))
     ask(ctx, "这场为什么打不动")
     assert not vision_calls(ctx) and "本场" not in ctx.client.last_log()
 
@@ -1241,8 +1246,8 @@ def test_visible_focus_uses_the_real_index_and_only_the_newest_answer_is_shown(t
     write_focus_rules(ctx.game)
     ctx.session.focus = FocusIndex(ctx.game)
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([VisionFrame([[Word("乙国策", (10, 0, 100, 20))],
-                                                    [Word("前置国策", (10, 30, 100, 20))]])])
+    arm(ctx, FakeCapture([VisionFrame([[Word("乙国策", (10, 0, 100, 20))],
+                                                    [Word("前置国策", (10, 30, 100, 20))]])]))
     ask(ctx, "这个国策为什么点不了")
     assert "甲国策" in " ".join(ctx.session.history[0][1]) and not ctx.sent
     ask(ctx, "完整路线")
@@ -1257,7 +1262,7 @@ def test_focus_with_no_name_gives_the_actionable_step(tmp_path):
     ctx = make(tmp_path, profile=True, polls=["这个国策为什么点不了"])
     ctx.session.focus = FakeFocus()
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([])
+    arm(ctx, FakeCapture([]))
     ctx.session.step()
     assert "输入国策中文名或编号" in ctx.client.last_log() and not ctx.sent
 
@@ -1268,6 +1273,15 @@ def test_unsupported_build_never_fetches_references(tmp_path):
     ctx.session.library = Library(fetch=lambda url, timeout: fetched.append(url))
     ask(ctx, "查攻略 渡河")
     assert not fetched and "版本未确认" in ctx.client.last_log() and not ctx.sent
+
+
+def arm(ctx, capture):
+    """A session that already accepted a question in the current campaign, so the capture may open."""
+    ctx.session.player = ctx.state["player"]
+    ctx.session._accept(ctx.session.player)
+    ctx.session.capture = capture
+    if capture and not ctx.client.polls:
+        ctx.session.step()
 
 
 def battle_frame(modifier, percent, valid=True):
@@ -1320,7 +1334,7 @@ def test_manual_battle_report_is_local_and_cites_the_player(tmp_path):
 def test_visible_battle_reading_uses_one_frame_and_never_uploads(tmp_path):
     ctx = make(tmp_path, profile=True)
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    arm(ctx, FakeCapture([battle_frame("渡河", "-30%")]))
     ask(ctx, "这场为什么打不动")
     assert ctx.session.capture.takes == 1 and not any(has_image(call) for call in ctx.sent)
     assert "渡河" in ctx.client.last_log() and "本场" in ctx.client.last_log()
@@ -1329,9 +1343,10 @@ def test_visible_battle_reading_uses_one_frame_and_never_uploads(tmp_path):
 def test_identical_national_summaries_give_different_answers_per_battle(tmp_path):
     ctx = make(tmp_path, profile=True, countries={"GER": "manpower=500"})
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%"), battle_frame("地形", "-15%")])
+    arm(ctx, FakeCapture([battle_frame("渡河", "-30%"), battle_frame("地形", "-15%")]))
     ask(ctx, "这场为什么打不动")
     first = ctx.client.last_log()
+    ctx.session.step()
     ask(ctx, "这场为什么打不动")
     second = ctx.client.last_log()
     assert "本场渡河修正-30%" in first and not any(has_image(call) for call in ctx.sent)
@@ -1341,7 +1356,7 @@ def test_identical_national_summaries_give_different_answers_per_battle(tmp_path
 @pytest.mark.parametrize("capture", [None, FakeCapture([]), FakeCapture([battle_frame("渡河", "-30%", valid=False)])])
 def test_specific_battle_without_evidence_gives_the_concrete_next_step(tmp_path, capture):
     ctx = make(tmp_path, profile=True)
-    ctx.session.capture = capture
+    arm(ctx, capture)
     ask(ctx, "这场为什么打不动")
     text = ctx.client.last_log()
     assert "Alt+C" in text and "进攻修正" in text and not ctx.sent
@@ -1350,7 +1365,7 @@ def test_specific_battle_without_evidence_gives_the_concrete_next_step(tmp_path,
 def test_stale_frame_never_publishes_a_battle_reading(tmp_path):
     ctx = make(tmp_path, profile=True)
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%", valid=False)])
+    arm(ctx, FakeCapture([battle_frame("渡河", "-30%", valid=False)]))
     ask(ctx, "这场为什么打不动")
     assert "本场" not in ctx.client.last_log() and "Alt+C" in ctx.client.last_log() and not ctx.sent
 
@@ -1382,7 +1397,7 @@ def test_reference_lookup_needs_the_web_switch_and_fixed_sources(tmp_path):
     assert not on.sent
 
 
-def test_capture_opens_only_for_a_supported_build_in_a_known_mode(tmp_path):
+def test_capture_opens_only_for_a_supported_build_after_an_accepted_question(tmp_path):
     ctx = make(tmp_path)
     opened = []
 
@@ -1391,23 +1406,71 @@ def test_capture_opens_only_for_a_supported_build_in_a_known_mode(tmp_path):
         return FakeCapture()
 
     ctx.session.capture_factory = factory
-    ctx.session.step()
-    assert opened == []
     game = ctx.game
     assert ctx.session.connect(status_for(game, supported=True)) is True
     ctx.clock.t += 2
     ctx.session.step()
+    assert opened == []
+    ask(ctx, "指挥点多少")
+    ctx.clock.t += 2
+    ctx.session.step()
     assert opened == [(42, str(game / "hoi4.exe"))] and ctx.session.capture.entered == 1
-    ctx.log_path.write_text("", encoding="utf-8")
+    ctx.session.close()
+    assert ctx.session.capture is None and len(opened) == 1
+
+
+def test_unknown_player_never_arms_the_capture(tmp_path):
+    ctx = make(tmp_path)
+    opened = []
+    ctx.session.capture_factory = lambda pid, exe: opened.append(pid) or FakeCapture()
+    assert ctx.session.connect(status_for(ctx.game, supported=True)) is True
+    ctx.state["player"] = "bad"
+    ask(ctx, "指挥点多少")
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert opened == []
+
+
+def test_a_log_change_disarms_at_once_and_only_a_new_accepted_question_rearms(tmp_path):
+    ctx = make(tmp_path)
+    opened = []
+    ctx.session.capture_factory = lambda pid, exe: opened.append(pid) or FakeCapture()
+    assert ctx.session.connect(status_for(ctx.game, supported=True)) is True
+    ask(ctx, "指挥点多少")
+    ctx.clock.t += 2
+    ctx.session.step()
+    capture = ctx.session.capture
+    assert capture is not None and capture.eligible is not None and capture.eligible()
+    ctx.log_path.write_text(SINGLE + SINGLE, encoding="utf-8")
+    assert capture.eligible() is False
     ctx.clock.t += 2
     ctx.session.step()
     assert ctx.session.capture is None
-    ctx.log_path.write_text(SINGLE, encoding="utf-8")
-    ctx.session.connect(status_for(game, supported=True))
+    ctx.session.step()
+    assert len(opened) == 1
+    ask(ctx, "指挥点多少")
     ctx.clock.t += 2
     ctx.session.step()
-    ctx.session.close()
-    assert ctx.session.capture is None and len(opened) == 2
+    assert len(opened) == 2 and ctx.session.capture is not None
+
+
+def test_capture_factory_failures_never_break_the_dialogue(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    attempts = []
+
+    def broken(pid, exe):
+        attempts.append(pid)
+        raise AttributeError("missing Win32 symbol")
+
+    ctx.session.capture_factory = broken
+    ctx.session.supported = True
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert attempts == []
+    ask(ctx, "指挥点多少")
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert len(attempts) == 1 and ctx.session.capture is None and ctx.session.connected
 
 
 def test_reference_lookup_stays_off_while_the_mode_is_unknown(tmp_path):
@@ -1433,7 +1496,7 @@ def test_private_text_or_reminders_never_read_the_frame_or_the_web(tmp_path):
     ctx.session.supported = True
     ctx.session.library = Library(fetch=lambda url, timeout: fetched.append(url))
     ask(ctx, "我方进攻修正：渡河 -30%")
-    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    arm(ctx, FakeCapture([battle_frame("渡河", "-30%")]))
     ask(ctx, "查攻略 C:\\Users\\me\\secret.txt")
     assert ctx.session.capture.takes == 0 and not fetched
     assert PRIVATE_STATUS in ctx.client.log_values("AI_ADVISOR_STATUS")[-1]
@@ -1492,7 +1555,7 @@ def test_visible_battle_auto_reference_cites_only_the_displayed_source(tmp_path)
                countries={"GER": "command_power=9"})
     ctx.session.supported = True
     ctx.session.library = Library(fetch=lambda url, timeout: pages.get(url))
-    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    arm(ctx, FakeCapture([battle_frame("渡河", "-30%")]))
     ask(ctx, "这场为什么打不动")
     lines = ctx.session.history[0][1]
     assert "工兵支援" in lines[0] and "本场渡河修正-30%" in lines[1]
@@ -1505,17 +1568,6 @@ def test_visible_battle_auto_reference_cites_only_the_displayed_source(tmp_path)
     assert "上一条没有可核对的出处" in ctx.client.last_log()
 
 
-def test_capture_factory_failures_never_break_the_dialogue(tmp_path):
-    ctx = make(tmp_path, profile=True)
-
-    def broken(pid, exe):
-        raise AttributeError("missing Win32 symbol")
-
-    ctx.session.capture_factory = broken
-    ctx.session.supported = True
-    ctx.clock.t += 2
-    ctx.session.step()
-    assert ctx.session.capture is None and ctx.session.connected
 
 
 def test_stale_frame_after_a_slow_reference_drops_the_route_and_target(tmp_path):
@@ -1531,7 +1583,7 @@ def test_stale_frame_after_a_slow_reference_drops_the_route_and_target(tmp_path)
     write_focus_rules(ctx.game)
     ctx.session.focus = FocusIndex(ctx.game)
     ctx.session.supported = True
-    ctx.session.capture = FakeCapture([frame])
+    arm(ctx, FakeCapture([frame]))
     ctx.session.library = Library(fetch=fetch)
     ask(ctx, "这个国策为什么点不了")
     text = ctx.client.last_log()
@@ -1602,3 +1654,182 @@ def test_bare_because_follow_up_answers_from_the_current_target(tmp_path):
     ask(ctx, "为啥点不了")
     newest = " ".join(ctx.session.history[0][1])
     assert "甲国策" in newest and not ctx.sent
+
+
+def test_a_frame_replaced_during_the_read_is_never_read_or_sent(tmp_path):
+    first = battle_frame("渡河", "-30%")
+    late = battle_frame("渡河", "-30%")
+    ctx = visible_ctx(tmp_path, frame=first)
+    capture = ctx.session.capture
+
+    def swap(tag):
+        capture.frames = [late]
+        return "1.0\x1f" + ctx.countries.get(tag, "")
+
+    ctx.client.replies["country"] = swap
+    ask(ctx, "这场为什么打不动")
+    assert first.reads == 0 and late.reads == 0 and not vision_calls(ctx)
+    assert "本场" not in ctx.client.last_log() and "Alt+C" in ctx.client.last_log()
+
+
+def test_a_campaign_log_change_during_a_lookup_publishes_nothing_with_the_same_tag(tmp_path):
+    land = "<h1>Land battle</h1><p>River crossing: penalty for attacker and breakthrough.</p>"
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True))
+    ctx.session.supported = True
+
+    def fetch(url, timeout):
+        ctx.log_path.write_text(SINGLE + SINGLE, encoding="utf-8")
+        return land if url.endswith("Land_battle") else None
+
+    ctx.session.library = Library(fetch=fetch)
+    ask(ctx, "查攻略 渡河")
+    assert "渡河会削弱进攻和突破" not in ctx.client.last_log()
+
+
+@pytest.mark.parametrize("report", ["我方战斗修正：渡河 -30％", "我方进攻修正：渡河 −30%", "我方进攻修正：渡河 -30%"])
+def test_manual_reports_are_normalized_and_answered_locally(tmp_path, report):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, report)
+    assert not ctx.sent and "按你描述" in ctx.client.last_log() and "-30%" in ctx.client.last_log()
+    assert ctx.session.battle_action and "工兵支援" in ctx.session.battle_action
+    ask(ctx, "出处")
+    assert "玩家描述" in ctx.client.last_log() and not ctx.sent
+
+
+@pytest.mark.parametrize("report", ["我方进攻修正：山谷 -30%", "我方进攻修正：渡河 30%", "我方进攻修正：渡河 -300%"])
+def test_malformed_manual_reports_take_no_frame_and_cite_nothing(tmp_path, report):
+    ctx = make(tmp_path, profile=True)
+    ctx.session.supported = True
+    frame = battle_frame("渡河", "-30%")
+    arm(ctx, FakeCapture([frame]))
+    ask(ctx, report)
+    assert not ctx.sent and ctx.session.capture.takes == 0 and frame.reads == 0
+    assert "没读清" in ctx.client.last_log() and ctx.session.battle_action is None
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log()
+
+
+@pytest.mark.parametrize("question", ["三军经验多少", "陆军经验值多少"])
+def test_direct_experience_readings_are_local(tmp_path, question):
+    ctx = make(tmp_path, profile=True, countries={"GER": "experience_status={army_experience=9.999}"})
+    ask(ctx, question)
+    assert not ctx.sent and "9.999" in ctx.client.last_log()
+
+
+def test_experience_strategy_still_reaches_the_coach(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "experience_status={army_experience=9.999}"},
+               model=model_reply(("army", "advice", "先保留经验训练")))
+    ask(ctx, "陆军经验怎么花")
+    assert len(ctx.sent) >= 1
+
+
+def test_follow_up_after_a_fuel_question_uses_the_manual_advice_not_the_old_answer(tmp_path):
+    ctx = make(tmp_path, profile=True, model=model_reply(("fuel", "advice", "先暂停非必要演习")))
+    ask(ctx, "燃料用得太快该怎么办")
+    sent = len(ctx.sent)
+    ask(ctx, "我方战斗修正：渡河 −30％")
+    ask(ctx, "然后呢")
+    newest = " ".join(ctx.session.history[0][1])
+    assert "工兵支援" in newest and "先暂停非必要演习" not in newest and len(ctx.sent) == sent
+
+
+def test_visible_battle_advice_answers_the_immediate_follow_up_locally(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=battle_frame("渡河", "-30%"))
+    ask(ctx, "这场为什么打不动")
+    sent = len(ctx.sent)
+    ask(ctx, "然后呢")
+    newest = " ".join(ctx.session.history[0][1])
+    assert "工兵支援" in newest and len(ctx.sent) == sent
+
+
+def test_another_topic_clears_the_battle_advice(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "command_power=9"})
+    ask(ctx, "我方战斗修正：渡河 -30%")
+    ask(ctx, "指挥点多少")
+    assert ctx.session.battle_action is None
+    ask(ctx, "然后呢")
+    assert "工兵支援" not in ctx.client.last_log()
+
+
+def test_the_first_manual_report_starts_reminders_without_any_model_call(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, "我方进攻修正：渡河 -30%")
+    assert ctx.session.paused is False
+    sent = len(ctx.sent)
+    ctx.clock.t += 61
+    ctx.session.step()
+    assert len(ctx.sent) == sent
+
+
+def test_a_replacement_frame_grabbed_after_submission_is_never_used(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=VisionFrame(battle_rows("渡河", "-3O%")))
+    ctx.client.polls.append("这场为什么打不动")
+    late = VisionFrame(battle_rows("渡河", "-3O%"))
+    ctx.session.capture.frames = [late]
+    ctx.session.step()
+    assert not vision_calls(ctx) and late.reads == 0
+    assert "Alt+C" in str(ctx.session.history[0][1])
+
+
+def test_a_question_queued_before_the_card_is_never_answered_with_it(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ctx.session.supported = True
+    ctx.client.polls.append("这场为什么打不动")
+    card = battle_frame("渡河", "-30%")
+    ctx.session.capture = FakeCapture([card])
+    ctx.session.player = ctx.state["player"]
+    ctx.session._accept(ctx.session.player)
+    ctx.session.step()
+    assert card.reads == 0 and not any(has_image(call) for call in ctx.sent)
+    assert "Alt+C" in str(ctx.session.history[0][1])
+
+
+def test_a_timeout_is_not_an_empty_queue_and_confirms_nothing(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=None)
+    card = VisionFrame(battle_rows("渡河", "-3O%"))
+    arm(ctx, FakeCapture([card]))
+    ctx.client.polls.extend([pipe_client.ProbeError("timeout"), "这场为什么打不动"])
+    ctx.session.step()
+    ctx.session.step()
+    assert card.reads == 0 and not vision_calls(ctx)
+
+
+@pytest.mark.parametrize("report", ["本场我方进攻修正：渡河 -30%", "这场战斗我方进攻修正：渡河 -30%",
+                                    "当前我方进攻修正：渡河 -30%"])
+def test_prefixed_manual_reports_are_valid_and_local(tmp_path, report):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, report)
+    assert not ctx.sent and "按你描述" in ctx.client.last_log() and "-30%" in ctx.client.last_log()
+    ask(ctx, "出处")
+    assert "玩家描述" in ctx.client.last_log()
+
+
+@pytest.mark.parametrize("report", ["请问我方进攻修正：渡河 -30%", "我方进攻修正：渡河 -30%，然后呢？"])
+def test_other_leading_context_is_local_only_and_cites_nothing(tmp_path, report):
+    ctx = make(tmp_path, profile=True)
+    frame = battle_frame("渡河", "-30%")
+    arm(ctx, FakeCapture([frame]))
+    ask(ctx, report)
+    assert not ctx.sent and frame.reads == 0 and "没读清" in ctx.client.last_log()
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log()
+
+
+@pytest.mark.parametrize("question", ["三军经验有多少点", "陆军经验有多少点", "陆军经验值还有几点",
+                                      "我的空军经验值是多少点"])
+def test_direct_experience_readings_are_local_and_branch_scoped(tmp_path, question):
+    ctx = make(tmp_path, profile=True,
+               countries={"GER": "experience_status={army_experience=9.999 air_experience=4 navy_experience=2}"})
+    ask(ctx, question)
+    newest = " ".join(ctx.session.history[0][1])
+    assert not ctx.sent
+    for name, value in (("陆军", "9.999"), ("海军", "2"), ("空军", "4")):
+        assert (name + "经验" + value in newest) == ("三军" in question or name in question)
+
+
+def test_strategy_and_veteran_experience_still_reach_the_coach(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "experience_status={army_experience=9.999}"},
+               model=model_reply(("army", "advice", "先保留经验训练")))
+    ask(ctx, "陆军经验怎么花")
+    ask(ctx, "老玩家经验还有多少")
+    assert len(ctx.sent) == 2

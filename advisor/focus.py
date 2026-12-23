@@ -380,6 +380,8 @@ def _route(rules, target, facts, done):
     if notes:
         result.append(("focus", "，".join(notes) + "，请核对国策树"))
     guidance = [row for icon, line, guide in failed if guide for row in ((icon, line), (icon, guide))][:3]
+    if len(result) < 4 and failed and failed[0][2]:
+        result.append((failed[0][0], failed[0][2]))
     return _Route(tuple(order), result, guidance)
 
 

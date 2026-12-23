@@ -222,3 +222,8 @@ def test_duplicate_or_malformed_construction_rows_never_give_partial_counts():
                                                         "building=2}}")
     assert "construction_active" not in snapshot("GER", "production={general_lines={building={active_factories=2} "
                                                         "building={active_factories=x}}}")
+
+
+def test_political_command_and_manpower_readings_keep_their_raw_values():
+    facts = snapshot("GER", "command_power=9.999 political_power=9.999 manpower=17.5")
+    assert facts["command_power"] == 9.999 and facts["political_power"] == 9.999 and facts["manpower"] == 17.5

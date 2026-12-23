@@ -2,6 +2,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 
 import codec_hoi
@@ -11,7 +12,7 @@ import pipe_client
 from .answer import MAX_LINES, compact, private_text
 from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach
-from .facts import TAG, snapshot
+from .facts import TAG, direct_experience, snapshot
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
 from .observation import Observation, battle_lines, battle_topic, observe
@@ -66,7 +67,7 @@ ICON_MAP.update({
     "research": "GFX_research_icon",
     "war_support": "GFX_war_support_icon",
 })
-_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|(?:陆军|海军|空军)?经验|建造在用)(?:还有|剩下|剩|有|是)?(?:多少|几个|几格)?[？?。！!]*")
+_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|建造在用)(?:还有|还剩|剩下|剩|有|是)?(?:多少|几个|几格|几点)?[？?。！!]*")
 SOURCE_QUESTION = re.compile(r"(?:这个说法|这条|这个|这些)?(?:的)?(?:出处|来源|依据|从哪(?:里)?来(?:的)?|"
                              r"资料来源(?:是什么|在哪(?:里)?|哪里)?|这个说法从哪里来的)[？?。 ]*")
 MANUAL_BATTLE = re.compile(r"我方(?:进攻|战斗)修正[：:]\s*(渡河|跨河|地形|补给不足|要塞|天气|城市战|夜战|山地)\s*(-[0-9]{1,3}(?:\.[0-9]{1,2})?)%[？?。 ]*")
@@ -86,6 +87,7 @@ EXTRA = {"渡河": "必须渡河时，先核对工兵支援", "跨河": "必须�
 SEE_ALT_LINES = [(ARMY, "没读清这场战斗的己方修正"), (ARMY, "展开进攻修正，悬停后按 Alt+C"),
                  (ARMY, "也可照此格式输入实际数值："), (ARMY, "我方进攻修正：渡河 -30%")]
 NO_SOURCES = [(ARMY, "上一条没有可核对的出处")]
+_EMPTY = object()
 DISCONNECT_PREFIXES = ("pipe unavailable", "cannot set message", "write failed", "read failed")
 
 
@@ -190,6 +192,8 @@ class Session:
         self.sources = []
         self.supported = False
         self.exe = None
+        self.battle_action = None
+        self._ready_ticket = None
 
     # ------------------------------------------------------------ connect
 
@@ -289,15 +293,22 @@ class Session:
         if not self.paused and self.anchor is not None and now - self.anchor >= ALERT_INTERVAL:
             self.anchor = now
             self._check_alerts()
+        # A question already queued when the frame appeared cannot belong to that frame.
+        ticket = self.capture.ticket() if self.capture is not None else None
+        ready, self._ready_ticket = self._ready_ticket, None
         question = self._poll()
-        if question:
-            self._handle(question)
+        if question is _EMPTY:
+            self._ready_ticket = ticket
+        elif question:
+            self._handle(question, ticket if ticket == ready else None)
 
     def _poll(self):
         try:
             return self.client.call("submit.poll", INPUT_BOX)
         except pipe_client.ProbeError as exc:
             message = str(exc)
+            if message == "empty":
+                return _EMPTY
             if message == "timeout":
                 self._write(KEY_STATUS, STATUS_NO_PLUGIN)
             elif _is_disconnect(exc):
@@ -306,7 +317,7 @@ class Session:
         except OSError as exc:
             raise Disconnected(str(exc)) from None
 
-    def _handle(self, raw):
+    def _handle(self, raw, ticket=None):
         if private_text(raw) or self.coach.contains_key(raw):
             self._drop_frame()
             self.sources = []
@@ -333,16 +344,28 @@ class Session:
             self._drop_frame()
             self._push_round(question, compact(self.sources or NO_SOURCES), player)
             return
-        manual = MANUAL_BATTLE.fullmatch(question)
-        if manual:
+        report = unicodedata.normalize("NFKC", question).replace("\u2212", "-")
+        report = re.sub(r"^(?:本场|这场(?:战斗)?|当前)\s*", "", report)
+        manual = MANUAL_BATTLE.fullmatch(report)
+        if manual or re.search(r"我方\s*(?:进攻|战斗)\s*修正(?:\s*:|\s+|.*[%\d])", report):
             self._drop_frame()
             self._reset_focus()
-            lines = self._manual_battle(manual)
+            self.coach.reset()
+            lines = self._manual_battle(manual) if manual else []
+            self.battle_action = EXTRA.get(manual[1], "展开己方进攻修正，核对其他减益") if lines else None
             self.sources = [(ARMY, "依据：玩家描述的战斗修正")] if lines else []
-            self._push_round(question, compact(lines) or compact(SEE_ALT_LINES), player)
+            if lines:
+                self._accept(player)
+            self._push_round(question, compact(lines or SEE_ALT_LINES), player)
+            return
+        previous, self.battle_action = self.battle_action, None
+        if previous and re.fullmatch(r"(?:然后呢?|下一步呢?|具体(?:怎么做|怎么操作|点哪里)|怎么办|继续)[？?。！! ]*", question):
+            self._drop_frame()
+            self.sources = []
+            self._push_round(question, compact([(ARMY, previous), (ARMY, "换了战斗请重新悬停后按 Alt+C")]), player)
             return
         facts = self._read_facts(player)
-        frame = self._take_frame()
+        frame = self._take_frame(ticket)
         try:
             lines, sources = self._answer(raw, question, facts, frame, local, player)
         finally:
@@ -367,6 +390,7 @@ class Session:
         """Returns (lines, citations). Citations come only from evidence this answer actually used."""
         if LOOKUP.search(question):
             self._reset_focus()
+            self.coach.reset()
             return self._lookup(question)
         valid = self._guard(frame, facts, local, player)
         campaign = lambda: self._same_campaign(local, player)  # noqa: E731
@@ -384,14 +408,16 @@ class Session:
         if topic:
             lines, sources = self._battle(question, facts, frame, player, valid)
             if lines:
+                self.coach.reset()
                 return compact(lines), sources
             if topic == "specific":
+                self.coach.reset()
                 return compact(SEE_ALT_LINES), []
         try:
             local_lines = diagnose(question, facts)
         except Exception:
             local_lines = []
-        if local_lines and _LOCAL_READING.fullmatch(question):
+        if local_lines and (_LOCAL_READING.fullmatch(question) or direct_experience(question)):
             self.coach.remember_reading(question, facts)
             return compact(local_lines), [(ARMY, "依据：本机读取的本国数据")]
         try:
@@ -438,6 +464,9 @@ class Session:
             self._reset_focus()
             return [(ARMY, "没读到国策名称，请输入国策中文名或编号")], []
         rows = navigate(question, facts, visible=visible) if navigate else self.focus.answer(question, facts)
+        if visible and not valid():
+            self._reset_focus()
+            return [(ARMY, "画面已变化，请重新悬停国策后再问")], []
         if not rows:
             return [], []
         sources = []
@@ -472,7 +501,7 @@ class Session:
         if not lines or not valid():
             return [], []
         sources = [(ARMY, "依据：视觉模型读数，需核对" if obs.via_image else "依据：本场战斗窗口读数")]
-        if (facts.get("critical_supply") or 0) > 0:
+        if (low := facts.get("critical_supply")) is not None and low > 0:
             lines.append(("supply", "全国另有低补给师，非本场判定"))
             sources.append(("supply", "依据：本国补给摘要"))
         extra = EXTRA.get(obs.modifier)
@@ -486,6 +515,7 @@ class Session:
                 sources.append((ARMY, _citation(refs[0])))
         if not valid():
             return [], []
+        self.battle_action = extra if extra and lines[0][1] != extra else "展开己方进攻修正，核对其他减益"
         return lines[:MAX_LINES], sources
 
     def _manual_battle(self, match):
@@ -528,10 +558,14 @@ class Session:
         except Exception:
             return False
 
-    def _take_frame(self):
-        return self.capture.take() if self.capture is not None else None
+    def _take_frame(self, ticket):
+        if self.capture is None or ticket is None:
+            return None
+        frame = self.capture.take()
+        return frame if frame is not None and frame.epoch == ticket else None
 
     def _drop_frame(self):
+        self._ready_ticket = None
         if self.capture is not None:
             self.capture.reset()
 
@@ -542,20 +576,33 @@ class Session:
 
     def _reset_visual(self):
         self.sources = []
+        self.battle_action = None
         self._drop_frame()
         self._reset_focus()
 
     def _sync_capture(self, local):
-        wanted = self.supported and self.connected and local[0] in ("single", "multi")
+        wanted = (self.supported and self.connected and local[0] in ("single", "multi")
+                  and not self.paused and self.player is not None)
         if wanted and self.capture is None:
             try:
-                self.capture = self.capture_factory(self.pid, self.exe).__enter__()
-            except (OSError, ValueError, RuntimeError, AttributeError):
+                capture = self.capture_factory(self.pid, self.exe)
+                capture.eligible = lambda: self._capture_eligible(local)
+                self.capture = capture.__enter__()
+            except Exception:
                 self.capture = None
         elif not wanted:
             self.close_capture()
 
+    def _capture_eligible(self, local):
+        try:
+            info = os.stat(self.game_log)
+        except OSError:
+            return False
+        return (self.connected and not self.paused and self.local == local and self.player is not None
+                and (info.st_mtime_ns, info.st_size, info.st_ino) == self._stat)
+
     def close_capture(self):
+        self._ready_ticket = None
         if self.capture is not None:
             capture, self.capture = self.capture, None
             capture.__exit__(None, None, None)
@@ -605,6 +652,7 @@ class Session:
     def _refresh(self, local, player):
         self.coach.reset()
         self._reset_visual()
+        self.close_capture()
         self.history = []
         self.more = []
         self.alerts = Alerts()

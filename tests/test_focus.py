@@ -2,6 +2,7 @@
 
 import pytest
 
+from advisor.facts import snapshot
 from advisor.focus import FocusIndex
 
 
@@ -419,7 +420,7 @@ def test_reordered_page_reserves_the_continuation_slot(tmp_path):
     index = FocusIndex(tmp_path)
     base = {"tag": "GER", "completed": []}
     index.navigate("GER_t", base | {"current": None})
-    first = index.navigate("完整路线", base | {"current": None})
+    index.navigate("完整路线", base | {"current": None})
     rows = index.navigate("继续", base | {"current": "GER_d"})
     texts = [t for _, t in rows]
     assert texts[0] == "进度变化，路线已重排" and len(rows) <= 4
@@ -433,3 +434,15 @@ def test_bare_because_follow_up_keeps_the_current_target(tmp_path):
     f = {"tag": "GER", "completed": []}
     index.navigate("GER_a", f)
     assert "甲" in str(index.navigate("为啥点不了", f))
+
+
+@pytest.mark.parametrize("gate, field", [("has_command_power>=10", "command_power"),
+                                         ("has_political_power>=10", "political_power")])
+def test_a_near_miss_keeps_its_exact_gap_and_an_actionable_guidance_row(tmp_path, gate, field):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1 available={" + gate + "}} }", 'GER_a:0 "甲"\n')
+    index = FocusIndex(tmp_path)
+    near = snapshot("GER", "focus={progress=0} command_power=9.999 political_power=9.999")
+    text = " ".join(t for _, t in index.answer("甲", near))
+    assert "未满足" in text and "还差0.001" in text
+    met = snapshot("GER", "focus={progress=0} command_power=10 political_power=10")
+    assert "未满足" not in " ".join(t for _, t in index.answer("甲", met))
