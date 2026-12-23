@@ -9,10 +9,21 @@ guiTypes = {
 			name = "ai_advisor_toggle"
 			position = { x = 0 y = 0 }
 			quadTextureSprite = "GFX_button_94x31"
-			buttonText = "AI_ADVISOR_TITLE"
+			buttonText = ""
 			buttonFont = "hoi_16mbs"
 			shortcut = "ALT+C"
 			pdx_tooltip = "AI_ADVISOR_TOGGLE_TIP"
+		}
+
+		instantTextBoxType = {
+			name = "ai_advisor_toggle_label"
+			position = { x = 0 y = 6 }
+			text = "AI_ADVISOR_TITLE_VIEW"
+			font = "hoi_16mbs"
+			maxWidth = 94
+			maxHeight = 20
+			format = center
+			alwaystransparent = yes
 		}
 	}
 
@@ -31,7 +42,7 @@ guiTypes = {
 		instantTextBoxType = {
 			name = "ai_advisor_title"
 			position = { x = 16 y = 12 }
-			text = "AI_ADVISOR_TITLE"
+			text = "AI_ADVISOR_TITLE_VIEW"
 			font = "hoi_18"
 			maxWidth = 300
 			maxHeight = 24
@@ -61,7 +72,7 @@ guiTypes = {
 			instantTextBoxType = {
 				name = "ai_advisor_log"
 				position = { x = 0 y = 0 }
-				text = "AI_ADVISOR_LOG"
+				text = "AI_ADVISOR_LOG_VIEW"
 				font = "hoi_16mbs"
 				maxWidth = 370
 				maxHeight = 800
@@ -72,7 +83,7 @@ guiTypes = {
 		instantTextBoxType = {
 			name = "ai_advisor_status"
 			position = { x = 16 y = 392 }
-			text = "AI_ADVISOR_STATUS"
+			text = "AI_ADVISOR_STATUS_VIEW"
 			font = "hoi_16mbs"
 			maxWidth = 388
 			maxHeight = 20

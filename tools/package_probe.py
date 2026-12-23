@@ -98,7 +98,8 @@ def check(zip_path):
                                    "python/" + PTH_NAME, "payload/xinput1_3.dll",
                                    "payload/mod/ai_advisor/descriptor.mod",
                                    "payload/mod/ai_advisor/interface/ai_advisor.gui",
-                                   "payload/mod/ai_advisor/common/scripted_guis/ai_advisor.txt"]
+                                   "payload/mod/ai_advisor/common/scripted_guis/ai_advisor.txt",
+                                   "payload/mod/ai_advisor/common/scripted_localisation/ai_advisor.txt"]
         required += ["probe/" + m for m in PROBE_MODULES]
         required += ["payload/mod/ai_advisor/localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
                      "payload/mod/ai_advisor/localisation/english/ai_advisor_l_english.yml"]

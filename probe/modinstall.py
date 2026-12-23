@@ -25,6 +25,7 @@ MOD_FILES = {
     "descriptor.mod",
     "interface/ai_advisor.gui",
     "common/scripted_guis/ai_advisor.txt",
+    "common/scripted_localisation/ai_advisor.txt",
     "localisation/english/ai_advisor_l_english.yml",
     "localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
 }

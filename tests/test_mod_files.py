@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "mod" / "ai_advisor"
 GUI = MOD / "interface" / "ai_advisor.gui"
 SCRIPTED = MOD / "common" / "scripted_guis" / "ai_advisor.txt"
+SCRIPTED_LOC = MOD / "common" / "scripted_localisation" / "ai_advisor.txt"
 LOC = {
     "simp_chinese": MOD / "localisation" / "simp_chinese" / "ai_advisor_l_simp_chinese.yml",
     "english": MOD / "localisation" / "english" / "ai_advisor_l_english.yml",
@@ -75,6 +76,7 @@ def gui_names():
 def test_gui_and_scripted_gui_braces_balanced():
     assert braces_balanced(GUI.read_text(encoding="utf-8"))
     assert braces_balanced(SCRIPTED.read_text(encoding="utf-8"))
+    assert braces_balanced(SCRIPTED_LOC.read_text(encoding="utf-8"))
 
 
 def test_loc_files_have_bom_and_language_header():
@@ -146,7 +148,7 @@ def test_input_box_and_log_box_settings():
     assert "ignore_enter = yes" in box
     assert 'font = "hoi_18"' in box
     log = block(text, 'name = "ai_advisor_log"')
-    assert "maxWidth = 370" in log and "maxHeight = 800" in log and 'text = "AI_ADVISOR_LOG"' in log
+    assert "maxWidth = 370" in log and "maxHeight = 800" in log and 'text = "AI_ADVISOR_LOG_VIEW"' in log
     assert "size = { width = 420" in block(text, 'name = "ai_advisor_window"')
 
 
@@ -256,3 +258,20 @@ def test_log_text_does_not_overlap_right_scrollbar():
     max_w = int(re.search(r"maxWidth\s*=\s*(\d+)", log).group(1))
     # right_vertical_slider in vanilla core.gui is width 18 at x = -5 (origo upper_right) -> 23px from right edge.
     assert max_w <= w - 23
+
+
+def test_dynamic_view_keys_bind_to_scripted_localisation():
+    gui = GUI.read_text(encoding="utf-8")
+    sloc = SCRIPTED_LOC.read_text(encoding="utf-8")
+    mapping = {
+        "AI_ADVISOR_TITLE_VIEW": ("GetAiAdvisorTitle", "AI_ADVISOR_TITLE"),
+        "AI_ADVISOR_LOG_VIEW": ("GetAiAdvisorLog", "AI_ADVISOR_LOG"),
+        "AI_ADVISOR_STATUS_VIEW": ("GetAiAdvisorStatus", "AI_ADVISOR_STATUS"),
+    }
+    for view_key, (fn_name, target_key) in mapping.items():
+        assert f'"{view_key}"' in gui
+        defn = block(sloc, f"name = {fn_name}")
+        assert f"localization_key = {target_key}" in defn
+        for path in LOC.values():
+            text = path.read_text(encoding="utf-8-sig")
+            assert f'{view_key}:0 "[{fn_name}]"' in text

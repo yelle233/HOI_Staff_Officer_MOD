@@ -1,7 +1,10 @@
 ﻿l_english:
  AI_ADVISOR_TITLE:0 "随军参谋"
+ AI_ADVISOR_TITLE_VIEW:0 "[GetAiAdvisorTitle]"
  AI_ADVISOR_LOG:0 "请先安装插件并运行“启动随军参谋”。"
+ AI_ADVISOR_LOG_VIEW:0 "[GetAiAdvisorLog]"
  AI_ADVISOR_STATUS:0 "双击“启动随军参谋.bat”并保持窗口打开"
+ AI_ADVISOR_STATUS_VIEW:0 "[GetAiAdvisorStatus]"
  AI_ADVISOR_CLOSE:0 "关闭"
  AI_ADVISOR_TOGGLE_TIP:0 "打开或关闭随军参谋面板（快捷键 Alt+C）"
  AI_ADVISOR_ENCODING:0 "补给测试"

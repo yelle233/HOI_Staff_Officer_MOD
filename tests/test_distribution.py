@@ -19,7 +19,8 @@ TITLE = "随军参谋（Staff Officer）"
 PROBE_DESCRIPTOR = 'name="随军参谋（第 0 步测试包）"\nversion="0.1.0-probe"\n'
 MOD = ROOT / "mod/ai_advisor"
 MOD_FILES = {
-    "descriptor.mod", "common/scripted_guis/ai_advisor.txt", "interface/ai_advisor.gui",
+    "descriptor.mod", "common/scripted_guis/ai_advisor.txt", "common/scripted_localisation/ai_advisor.txt",
+    "interface/ai_advisor.gui",
     "localisation/english/ai_advisor_l_english.yml", "localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
 }
 SOURCES = {

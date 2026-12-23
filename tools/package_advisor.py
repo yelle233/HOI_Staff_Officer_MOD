@@ -30,6 +30,7 @@ SOURCES = (
 MOD_FILES = (
     "mod/ai_advisor/descriptor.mod",
     "mod/ai_advisor/common/scripted_guis/ai_advisor.txt",
+    "mod/ai_advisor/common/scripted_localisation/ai_advisor.txt",
     "mod/ai_advisor/interface/ai_advisor.gui",
     "mod/ai_advisor/localisation/english/ai_advisor_l_english.yml",
     "mod/ai_advisor/localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
