@@ -248,7 +248,7 @@ class Session:
             if hex_text and from_hex(hex_text) not in (None, key):
                 return hex_text
             if elapsed and elapsed % (ENCODING_HINT_SECONDS) == 0:
-                self.notify("仍在等待。如果一直等不到，请确认启动器里已启用模组“AI 参谋”，并且游戏已进入主菜单或对局。")
+                self.notify("仍在等待。如果一直等不到，请确认启动器里已启用模组“随军参谋”，并且游戏已进入主菜单或对局。")
                 self._refresh_status()
                 if not self.status.get("modules", {}).get("text", False):
                     return None
@@ -486,7 +486,7 @@ def main(argv=None):
     try:
         if mode is None:
             mode = ask_mode()
-        print("测试开始。请在游戏里按 F8 或点左下角的“AI 参谋”打开面板，用中文输入法输入问题后按回车。")
+        print("测试开始。请在游戏里按 F8 或点左下角的“随军参谋”打开面板，用中文输入法输入问题后按回车。")
         print("测试结束后，在本窗口按 Q 键（或 Ctrl+C）生成报告。报告文件：%s" % zip_path.name)
         run(pipe_client.Client(pipe_client.PipeTransport()), out_dir, zip_path, game_log, mode,
             quit_check=console_quit_requested, notify=print, max_polls=max_polls)

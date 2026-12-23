@@ -26,7 +26,7 @@ def embed():
 
 @pytest.fixture
 def fake_dll(tmp_path):
-    dll_bytes = b"MZ" + b"\0" * 64 + "HOI4 AI Advisor".encode("utf-16-le")
+    dll_bytes = b"MZ" + b"\0" * 64 + "HOI4 Staff Officer".encode("utf-16-le")
     path = tmp_path / "version.dll"
     path.write_bytes(dll_bytes)
     return path

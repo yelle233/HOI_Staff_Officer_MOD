@@ -46,7 +46,7 @@ probe/
   安装.bat  开始测试.bat  卸载.bat  使用说明.txt
 tools/
   check_patterns.py             离线检查 hoi4.exe
-  package_probe.py              生成 dist/hoi4-ai-advisor-probe.zip
+  package_probe.py              生成 dist/hoi4-staff-officer-probe.zip
 tests/
   test_*.py  native/test_core.cpp  native/host.cpp
 ```
@@ -182,7 +182,7 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
   - `ai_advisor_window`：420×460，可拖动。含标题、关闭图标、可滚动容器（文字框 `AI_ADVISOR_LOG`，`maxWidth = 370`，`maxHeight = 2000`）、状态行 `AI_ADVISOR_STATUS`、输入框 `ai_advisor_input`（`ignore_enter = yes`，字体 `hoi_18`）。
   - scripted GUI 用 `context_type = player_context`、`ai_enabled = { always = no }`，不使用 `dirty`。面板可见条件：`has_country_flag = ai_advisor_open` 且 `is_ironman = no`。
 
-  占位文字：`AI_ADVISOR_LOG` 为“未检测到插件。请先运行 AI 参谋的安装程序。”；另有固定对照键 `AI_ADVISOR_ENCODING: "补给测试"`，用于判断游戏内部的文字编码。
+  占位文字：`AI_ADVISOR_LOG` 为“未检测到插件。请先运行 随军参谋的安装程序。”；另有固定对照键 `AI_ADVISOR_ENCODING: "补给测试"`，用于判断游戏内部的文字编码。
 
 - [ ] **Step 3:** 测试通过，提交。
 
@@ -215,7 +215,7 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
 
 **Files:** Create `tools/package_probe.py`, `tests/test_package.py`, `LICENSE`, `THIRD_PARTY_NOTICES.md`
 
-- [ ] **Step 1:** 下载 Python 3.12.10 嵌入版并核对固定的 SHA-256，连同 `version.dll`、模组、测试程序和许可文件打成 `dist/hoi4-ai-advisor-probe.zip`。
+- [ ] **Step 1:** 下载 Python 3.12.10 嵌入版并核对固定的 SHA-256，连同 `version.dll`、模组、测试程序和许可文件打成 `dist/hoi4-staff-officer-probe.zip`。
 - [ ] **Step 2:** 测试断言压缩包内容完整、`.bat` 为 CRLF 且可被中文 Windows 正确显示（文件开头 `chcp 65001`）、不含 `.dds/.tga/.exe`（嵌入版 Python 自带的除外）。
 - [ ] **Step 3:** 在 Wine 下解压到临时目录，用包内的 Python 连接 `host.exe` 中的插件，确认报告能生成。
 - [ ] **Step 4:** 全部测试通过，提交。

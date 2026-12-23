@@ -496,7 +496,7 @@ def installer_setup(tmp_path, monkeypatch, foreign_mod):
     base = tmp_path / "base"
     src = base / "payload" / "mod" / "ai_advisor"
     (src / "interface").mkdir(parents=True)
-    (src / "descriptor.mod").write_text('name="AI 参谋（第 0 步测试包）"\nversion="0.1.0"\n', encoding="utf-8")
+    (src / "descriptor.mod").write_text('name="随军参谋（第 0 步测试包）"\nversion="0.1.0"\n', encoding="utf-8")
     (base / "payload" / "version.dll").write_bytes(b"MZ" + modinstall.MARKER.encode("utf-16-le"))
     game = tmp_path / "game"
     game.mkdir()

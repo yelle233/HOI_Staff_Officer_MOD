@@ -8,8 +8,8 @@ from pathlib import Path
 GAME_APP_ID = "394360"
 GAME_EXE = "hoi4.exe"
 GAME_FOLDER = "Hearts of Iron IV"
-MARKER = "HOI4 AI Advisor"
-MOD_TITLE = "AI 参谋"
+MARKER = "HOI4 Staff Officer"
+MOD_TITLE = "随军参谋"
 PLUGIN_DLL = "version.dll"
 PLUGIN_LOG = "hoi4_ai_advisor.log"
 MOD_DIR = "ai_advisor"
@@ -245,7 +245,7 @@ def main(argv, base=None):
             print("已放入插件：%s" % dll)
             mod = install_mod(user_dir(documents_dir()), base / "payload" / "mod" / MOD_DIR)
             print("已安装模组：%s" % mod)
-            print("请打开启动器，在“模组”页启用“AI 参谋”。")
+            print("请打开启动器，在“模组”页启用“随军参谋”。")
             return 0
         if game is not None:
             removed, skipped = uninstall_plugin(game)

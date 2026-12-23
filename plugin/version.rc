@@ -13,11 +13,11 @@ BEGIN
     BEGIN
         BLOCK "080404B0"
         BEGIN
-            VALUE "FileDescription", "HOI4 AI Advisor probe plugin\0"
+            VALUE "FileDescription", "HOI4 Staff Officer probe plugin\0"
             VALUE "FileVersion", "0.1.0.0\0"
             VALUE "InternalName", "version\0"
             VALUE "OriginalFilename", "version.dll\0"
-            VALUE "ProductName", "HOI4 AI Advisor\0"
+            VALUE "ProductName", "HOI4 Staff Officer\0"
             VALUE "ProductVersion", "0.1.0\0"
         END
     END
