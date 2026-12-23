@@ -1,5 +1,5 @@
 name="随军参谋（Staff Officer）"
-version="0.3.0"
+version="0.4.0"
 tags={
 	"Interface"
 }

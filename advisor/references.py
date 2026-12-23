@@ -240,7 +240,11 @@ class Library:
             doc = pages.get(source)
             if doc is None or not _heading_ok(doc.heading, source, version, topic):
                 continue
-            passages = doc.paragraphs + ((doc.description,) if source == "patch" else ())
+            passages = doc.paragraphs
+            if source == "patch":
+                # Steam flattens neighboring release notes in the description. A negative
+                # in the next bug report must not qualify the preceding complete fix.
+                passages += tuple(re.split(r"(?<=kicked from mp games on accident) (?=fixed a bug where )", doc.description))
             evidence = re.compile(r"\b" + relation + r"\b")
             # Do not cherry-pick one occurrence if another explicitly disputes the same claim.
             matches = [p for p in passages if evidence.search(p)]

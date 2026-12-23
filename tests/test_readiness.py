@@ -701,3 +701,25 @@ def test_long_line_labels_keep_the_continue_hint_within_four_rows():
     rows = d.answer("生产线效率", c).rows
     assert len(rows) <= 4 and any("继续" in t for _, t in rows)
     assert all(width(t) <= 44 for _, t in rows)
+
+
+def test_an_oversized_manual_count_is_refused_before_arithmetic():
+    report = desk().answer("装备核对：步兵装备 需求10 已配7 库存0 全国缺口" + "9" * 400 + " 日净增1", None)
+    assert "格式" in texts(report.rows) and report.comparison is None and report.sources == []
+
+
+def test_a_numeral_prefixed_name_is_not_matched_by_its_digit_suffix():
+    c = country(div(3, "3师", 760, 1000))
+    text = texts(desk().answer("13师缺什么", c).rows)
+    assert "未找到" in text and "缺" not in text
+
+
+def test_a_product_less_action_question_names_the_overall_ratio_leader_without_a_comparison():
+    c = country(
+        'division={id={id=1 type=51} name="第一师" equipment_ratio=0.9 '
+        'equipment={equipment={archetype=infantry_equipment amount=100 required=1000}}}'
+        'division={id={id=2 type=51} name="第二师" equipment_ratio=0.3 '
+        'equipment={equipment={archetype=infantry_equipment amount=700 required=1000}}}')
+    report = desk().answer("哪个师最缺装备，应该调哪条生产线？", c)
+    text = texts(report.rows)
+    assert "第二师" in text and "30%" in text and "指定一种装备" in text and report.comparison is None

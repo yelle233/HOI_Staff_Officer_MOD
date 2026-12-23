@@ -492,3 +492,99 @@ def test_suggest_returns_none_when_settings_change_or_become_unreadable():
     coach, send, store = session("2")
     store.load.side_effect = [PROFILE, replace(PROFILE, model="changed")]
     assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) is None and not send.called
+
+
+COMPARISON = {"category": "infantry_equipment", "divisions": [{"gap": 240, "fill_pct": 76}],
+              "lines": [{"active": 2, "efficiency_pct": 20, "steel_need": 2}]}
+OPTIONS = ("resource", "check")
+
+
+def test_compare_has_an_independent_capped_schema_and_no_conversation():
+    from advisor.readiness import ACTIONS
+
+    coach, send, _ = session(OK, " check\n", OK)
+    coach.ask("原来问过的事", FACTS, [])
+    rows = dict(COMPARISON, divisions=[{"gap": n} for n in range(4)],
+                lines=[{"active": n, "rubber_need": 1.5} for n in range(4)])
+    assert coach.compare(rows, OPTIONS, lambda: True) == "check"
+    profile, key, messages = send.call_args.args
+    assert (profile, key) == (PROFILE, KEY)
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert not any(x in str(messages) for x in ("原来问过的事", "GER", KEY))
+    assert json.loads(messages[1]["content"]) == {
+        "intent": "readiness", "category": "infantry_equipment",
+        "divisions": [{"ref": f"D{i+1}", "gap": i} for i in range(3)],
+        "lines": [{"ref": f"L{i+1}", "active": i, "rubber_need": 1.5} for i in range(3)],
+        "options": {code: ACTIONS[code] for code in OPTIONS},
+    }
+    coach.ask("普通问题", FACTS, [])
+    history = send.call_args.args[2][1:-1]
+    assert len(history) == 2 and history[0]["content"] == "原来问过的事"
+
+
+@pytest.mark.parametrize("choice", ["reinforce", "check 123", "1", '{"action":"check"}', ["check"],
+                                    None, ModelError("refusal"), TimeoutError()])
+def test_compare_rejects_unlisted_or_malformed_answers_without_retry(choice):
+    coach, send, _ = session(choice, profile=replace(PROFILE, backup="backup"))
+    assert coach.compare(COMPARISON, OPTIONS, lambda: True) is None
+    assert send.call_count == 1 and send.call_args.args[0].model == "main"
+
+
+def test_compare_rejects_bad_data_before_sending():
+    coach, send, _ = session("check")
+    valid = Mock(return_value=True)
+    for change in ({"category": "三师"}, {"question": "原话"}, {"lines": "私人名称"},
+                   {"lines": [{"name": "生产线名称", "active": 2}]}, {"divisions": [{"ref": 23}]},
+                   {"lines": [{"gap": 1}]}, {"divisions": None}):
+        assert coach.compare(COMPARISON | change, OPTIONS, valid) is None
+    for bad in (True, -1, float("inf"), float("nan"), 1e13, "240", {}, None):
+        assert coach.compare(dict(COMPARISON, divisions=[{"gap": bad}]), OPTIONS, valid) is None
+    for options in ((), ("check", "check"), ("resource", "自定义"), ("check", {})):
+        assert coach.compare(COMPARISON, options, valid) is None
+    assert not valid.called and not send.called
+
+
+def test_compare_checks_current_profile_and_authorization_immediately_before_sending():
+    for profile, key in ((None, ""), (PROFILE, ""), (PROFILE, "in\nvalid")):
+        coach, send, _ = session("check", profile=profile, key=key)
+        assert coach.compare(COMPARISON, OPTIONS, lambda: True) is None and not send.called
+    coach, send, _ = session("check")
+    assert coach.compare(COMPARISON, OPTIONS, lambda: False) is None and not send.called
+    for updated in (None, replace(PROFILE, model="changed"), OSError()):
+        coach, send, store = session("check")
+        store.load.side_effect = [PROFILE, updated]
+        assert coach.compare(COMPARISON, OPTIONS, lambda: True) is None and not send.called
+    coach, send, store = session("check")
+    store.key.side_effect = [KEY, ""]
+    assert coach.compare(COMPARISON, OPTIONS, lambda: True) is None and not send.called
+
+
+def test_suggest_rereads_the_key_after_the_last_valid_check_before_sending():
+    coach, send, store = session("2")
+
+    def revoke():
+        store.key.return_value = "changed-key"
+        return True
+
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, revoke) is None and not send.called
+
+
+def test_suggest_stops_when_the_profile_is_revoked_during_the_last_check():
+    coach, send, store = session("2")
+
+    def revoke():
+        store.load.return_value = None
+        return True
+
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, revoke) is None and not send.called
+
+
+@pytest.mark.parametrize("field", ["load", "key"])
+def test_compare_cannot_send_if_settings_revoked_during_campaign_check(field):
+    coach, send, store = session("resource")
+
+    def revoke():
+        getattr(store, field).return_value = None if field == "load" else ""
+        return True
+
+    assert coach.compare(COMPARISON, OPTIONS, revoke) is None and not send.called

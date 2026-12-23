@@ -12,11 +12,12 @@ import pipe_client
 from .answer import MAX_LINES, compact, private_text
 from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach
-from .facts import TAG, direct_experience, snapshot
+from .dialogue import LOCAL_COMMAND, Desk
+from .facts import TAG, direct_experience, read_country
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
 from .observation import Observation, battle_lines, battle_topic, observe
-from .references import VERSION, Library
+from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
 from .transport import chat
 
@@ -67,7 +68,7 @@ ICON_MAP.update({
     "research": "GFX_research_icon",
     "war_support": "GFX_war_support_icon",
 })
-_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|建造在用)(?:还有|还剩|剩下|剩|有|是)?(?:多少|几个|几格|几点)?[？?。！!]*")
+_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|建造在用|资源缺口)(?:还有|还剩|剩下|剩|有|是)?(?:多少|几个|几格|几点)?[？?。！!]*")
 SOURCE_QUESTION = re.compile(r"(?:这个说法|这条|这个|这些)?(?:的)?(?:出处|来源|依据|从哪(?:里)?来(?:的)?|"
                              r"资料来源(?:是什么|在哪(?:里)?|哪里)?|这个说法从哪里来的)[？?。 ]*")
 MANUAL_BATTLE = re.compile(r"我方(?:进攻|战斗)修正[：:]\s*(渡河|跨河|地形|补给不足|要塞|天气|城市战|夜战|山地)\s*(-[0-9]{1,3}(?:\.[0-9]{1,2})?)%[？?。 ]*")
@@ -167,6 +168,7 @@ class Session:
         self.hint = ""
         self.game_dir = None
         self.focus = None
+        self.desk = None
         self.icons = {}
         self.pid = None
         self.encoding = "utf-8"
@@ -198,6 +200,8 @@ class Session:
     # ------------------------------------------------------------ connect
 
     def connect(self, status):
+        if self.desk is not None:
+            self.close()
         self.connected = False
         self.hint = ""
         if status.get("plugin") != PLUGIN_VERSION:
@@ -227,6 +231,7 @@ class Session:
         except OSError:
             self.icons = {}
         self.focus = self._focus_factory(self.game_dir) if self._focus_factory else None
+        self.desk = Desk(self.game_dir)
         self.supported = status.get("supported") is True
         self.exe = exe
         self.close_capture()
@@ -283,6 +288,13 @@ class Session:
     def step(self):
         if not self.connected:
             return
+        try:
+            self._step()
+        except Disconnected:
+            self.close()
+            raise
+
+    def _step(self):
         now = self.clock()
         if self.last_check is None or now - self.last_check >= LOG_INTERVAL:
             self.last_check = now
@@ -320,6 +332,7 @@ class Session:
     def _handle(self, raw, ticket=None):
         if private_text(raw) or self.coach.contains_key(raw):
             self._drop_frame()
+            self.desk.change_topic()
             self.sources = []
             self._write(KEY_STATUS, PRIVATE_STATUS)
             return
@@ -334,6 +347,7 @@ class Session:
         self._write(KEY_STATUS, STATUS_THINKING)
         if question in (ALERTS_COMMAND, MORE_COMMAND):
             self._drop_frame()
+            self.desk.change_topic()
             self.sources = []
             if question == ALERTS_COMMAND:
                 self._alerts_command(player)
@@ -349,6 +363,7 @@ class Session:
         manual = MANUAL_BATTLE.fullmatch(report)
         if manual or re.search(r"我方\s*(?:进攻|战斗)\s*修正(?:\s*:|\s+|.*[%\d])", report):
             self._drop_frame()
+            self.desk.change_topic()
             self._reset_focus()
             self.coach.reset()
             lines = self._manual_battle(manual) if manual else []
@@ -364,10 +379,10 @@ class Session:
             self.sources = []
             self._push_round(question, compact([(ARMY, previous), (ARMY, "换了战斗请重新悬停后按 Alt+C")]), player)
             return
-        facts = self._read_facts(player)
+        facts, country = self._read_country(player)
         frame = self._take_frame(ticket)
         try:
-            lines, sources = self._answer(raw, question, facts, frame, local, player)
+            lines, sources = self._answer(raw, question, facts, frame, local, player, country)
         finally:
             self._drop_frame()
         if not self.connected:
@@ -386,14 +401,53 @@ class Session:
         self._accept(player)
         self._push_round(question, lines, player)
 
-    def _answer(self, raw, question, facts, frame, local, player):
+    def _answer(self, raw, question, facts, frame, local, player, country):
         """Returns (lines, citations). Citations come only from evidence this answer actually used."""
-        if LOOKUP.search(question):
+        if LOOKUP.search(question) and not LOCAL_COMMAND.search(question):
+            self.desk.change_topic()
             self._reset_focus()
             self.coach.reset()
             return self._lookup(question)
         valid = self._guard(frame, facts, local, player)
-        campaign = lambda: self._same_campaign(local, player)  # noqa: E731
+
+        def campaign():
+            return self._same_campaign(local, player)
+
+        def choose(report):
+            if not (country is not None and player and self.supported and local[0] in ("single", "multi")):
+                return None
+            attempted = False
+
+            def authorized():
+                nonlocal attempted
+                attempted = campaign() and self.supported
+                return attempted
+
+            choice = self.coach.compare(report.comparison, report.options, authorized)
+            if not attempted:
+                return None
+            if not campaign():  # The final publish guard refreshes the campaign.
+                return None, None
+            # Even a refusal or timeout can outlive the selected division or line.
+            _, fresh = self._read_country(player)
+            return (choice if self.supported else None), fresh
+
+        direct = _LOCAL_READING.fullmatch(question) or direct_experience(question)
+        hint = None
+        try:
+            reply = self.desk.answer(question, country, facts, player, self.focus, choose)
+            if reply is None and not direct:
+                hint = self.desk.strategy.hint(question, facts | ({"tag": player} if player else {}))
+        except Disconnected:
+            raise
+        except Exception:
+            self.desk.change_topic()
+            self._reset_focus()
+            reply = [(ARMY, "本次明细无法核对，请重试")], []
+        if reply is not None:
+            self.coach.reset()
+            lines, sources = reply
+            return compact(lines), sources
         if self.focus is not None:
             try:
                 lines, sources = self._focus(question, facts, frame, valid, campaign)
@@ -417,9 +471,14 @@ class Session:
             local_lines = diagnose(question, facts)
         except Exception:
             local_lines = []
-        if local_lines and (_LOCAL_READING.fullmatch(question) or direct_experience(question)):
+        if local_lines and direct:
             self.coach.remember_reading(question, facts)
             return compact(local_lines), [(ARMY, "依据：本机读取的本国数据")]
+        if hint:
+            self.coach.reset()
+            return compact([hint] + local_lines), [(ARMY, "依据：本局目标与可用的本国读数")]
+        if not campaign():
+            return [], []
         try:
             lines = self.coach.ask(raw, facts, local_lines)
         except Exception:
@@ -523,7 +582,8 @@ class Session:
         return [(icon, text.replace("本场", "按你描述", 1)) for icon, text in lines]
 
     def _lookup(self, question):
-        topic = next((name for pattern, name in LOOKUP_TOPICS if re.search(pattern, question)), None)
+        topic = extra_topic(question) or next(
+            (name for pattern, name in LOOKUP_TOPICS if re.search(pattern, question)), None)
         if topic is None:
             return compact([(ARMY, "请说明要查的主题，如渡河、补给、地形或补丁")]), []
         refs, message = self._references(topic)
@@ -608,6 +668,13 @@ class Session:
             capture.__exit__(None, None, None)
 
     def close(self):
+        self.connected = False
+        if self.desk is not None:
+            self.desk.reset()
+        self.coach.reset()
+        self.history.clear()
+        self.more.clear()
+        self._reset_visual()
         self.close_capture()
 
     def _accept(self, player):
@@ -651,6 +718,7 @@ class Session:
 
     def _refresh(self, local, player):
         self.coach.reset()
+        self.desk.reset()
         self._reset_visual()
         self.close_capture()
         self.history = []
@@ -668,6 +736,7 @@ class Session:
 
     def _clear(self):
         self.coach.reset()
+        self.desk.reset()
         self._reset_visual()
         self.history = []
         self.more = []
@@ -753,21 +822,20 @@ class Session:
         return tag if tag and TAG.fullmatch(tag) else None
 
     def _read_facts(self, player):
+        return self._read_country(player)[0]
+
+    def _read_country(self, player):
         if not player:
-            return {}
+            return {}, None
         body = self._probe("country", player)
-        if not body:
-            return {}
+        if not isinstance(body, str) or not body:
+            return {}, None
         _, _, text = body.partition("\x1f")
-        return snapshot(player, text)
+        return read_country(player, text)
 
     def _require_process(self):
         status = _status_dict(self._probe("status"))
-        if not status or status.get("pid") != self.pid:
-            self.connected = False
-            self.coach.reset()
-            self.history.clear()
-            self.more.clear()
+        if not status or status.get("pid") != self.pid or status.get("supported") is False:
             raise Disconnected("game process changed")
 
     # ------------------------------------------------------------ writes

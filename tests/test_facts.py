@@ -227,3 +227,29 @@ def test_duplicate_or_malformed_construction_rows_never_give_partial_counts():
 def test_political_command_and_manpower_readings_keep_their_raw_values():
     facts = snapshot("GER", "command_power=9.999 political_power=9.999 manpower=17.5")
     assert facts["command_power"] == 9.999 and facts["political_power"] == 9.999 and facts["manpower"] == 17.5
+
+
+def test_a_foreign_units_block_does_not_hide_the_own_production_reading():
+    assert snapshot("GER", "units={owner=FRA division={organisation=1}} production={military_lines={active_factories=2}}") == {
+        "tag": "GER", "active_mil": 2}
+
+
+def test_a_foreign_line_is_skipped_while_own_divisions_still_count():
+    assert snapshot("GER", "units={division={organisation=10}} production={military_lines={owner=FRA active_factories=17}}") == {
+        "tag": "GER", "divisions": 1, "org_sample": 1, "org_min": 10}
+
+
+def test_foreign_politics_and_resources_are_never_read():
+    assert snapshot("GER", "politics={owner=FRA political_power=300} production={military_lines={active_factories=2 "
+                    "resources={owner=FRA resource=steel need=3}}}") == {"tag": "GER", "active_mil": 2}
+
+
+def test_all_foreign_divisions_omit_the_count_and_an_empty_units_block_keeps_zero():
+    assert "divisions" not in snapshot("GER", "units={division={owner=FRA organisation=1}} "
+                                       "production={military_lines={active_factories=2}}")
+    assert snapshot("GER", "units={}") == {"tag": "GER", "divisions": 0}
+
+
+def test_a_foreign_technology_slot_never_counts_as_an_idle_research_slot():
+    assert "idle_research" not in snapshot("GER", "technology={slots={owner=FRA empty={}}}")
+    assert "idle_research" not in snapshot("GER", "technology={slots={empty={owner=FRA}}}")

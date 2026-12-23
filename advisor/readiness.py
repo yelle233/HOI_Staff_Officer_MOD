@@ -37,7 +37,7 @@ LINE_WORDS = re.compile(r"生产线|产线|哪条线")
 DIVISION_WORDS = re.compile(r"师.*(?:缺|编制|装备|补给|组织度|作战计划|支援连)|(?:缺|编制|装备|补给|组织度|作战计划|支援连).*师")
 NATIONAL_WORDS = re.compile(r"库存|日产|全国缺口|多久补齐")
 INTENT = re.compile(r"调|该|如何|怎么|建议|优先|要不要|加厂|加军工|增产")
-UNKNOWN_DIV = re.compile(r"[\u4e00-\u9fff]{1,4}师")
+UNKNOWN_DIV = re.compile(r"[0-9\u4e00-\u9fff]{1,4}师")
 GENERIC = re.compile(r"哪个|哪支|各|所有|全部|最缺|最低|最差")
 LABEL_TO_CATEGORY = {label: arch for arch, label in CATEGORIES.items()}
 SRC_EQ = ("army", "依据：本国逐师装备读数")
@@ -72,12 +72,26 @@ def _category(text):
 
 
 NUMERALS = "第零一二三四五六七八九十百千万"
+NUMBER_START = "0123456789零一二三四五六七八九十百千万"
+
+
+def mentions(text, name):
+    """A short name counts only in a clear reference, never inside an ordinary word such as 一下 or 装甲."""
+    if not name:
+        return False
+    if len(name) == 1:
+        return bool(re.search(r"(?:^|[\s“《:：，,]|(?:将领|将军|元帅|顾问|师名|部队))" + re.escape(name)
+                              + r"(?=$|[\s”》?？。!！,，]|的|缺|补给|编制|组织度|装备|呢|怎么样|接下来|如何|能否|适合|怎么)",
+                              text))
+    return name in text
 
 
 def _occurs(text, name):
+    if len(name) == 1:
+        return mentions(text, name)
     start = text.find(name)
     while start >= 0:
-        if start == 0 or text[start - 1] not in NUMERALS:
+        if not start or name[0] not in NUMBER_START or text[start - 1] not in NUMERALS + "0123456789":
             return True
         start = text.find(name, start + 1)
     return False
@@ -341,8 +355,9 @@ class Readiness:
     def _manual(self, text):
         match = MANUAL.fullmatch(text)
         category = LABEL_TO_CATEGORY.get(match[1]) if match else None
-        if category is None:
-            return _assess([("army", "报告格式不完整，未读取任何数值，请按示例填写")], [("army", "依据：玩家报告")])
+        if category is None or any(value and (len(value.lstrip("-")) > 13 or abs(int(value)) > 10 ** 12)
+                                   for value in match.groups()[1:]):
+            return _assess([("army", "报告格式不完整，未读取任何数值，请按示例填写")], [])
         required, amount, held = int(match[2]), int(match[3]), int(match[4])
         gap = max(required - amount, 0)
         rows = [("army", f"{CATEGORIES[category]} 需求{required} 已配{amount} 缺{gap}件"),
@@ -514,7 +529,13 @@ class Readiness:
         note = _note(divs, metric, category, refused)
         if LINE_WORDS.search(question) and INTENT.search(question) and category is None and metric == "ratio" \
                 and "装备率" not in question:
-            return _assess([("army", "请指定一种装备，例如：哪个师最缺步兵装备，应该调哪条生产线")], [])
+            if not scored:
+                return _assess([("army", "请指定一种装备，例如：哪个师最缺步兵装备，应该调哪条生产线")], [])
+            top, ratio = scored[0]
+            tie = " 并列" if len(scored) > 1 and scored[1][1] == ratio else ""
+            self._last = {"division": top.key, "category": None}
+            return _assess([("army", "已读师中装备率最低" + tie), ("army", _short(top, "ratio", None, ratio)),
+                            ("mil_factory", "调线请指定一种装备，例如步兵装备")], [SRC_EQ])
         if not scored:
             self._last = {}
             label = CATEGORIES[category] if metric == "missing" else METRIC_LABEL[metric]

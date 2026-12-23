@@ -7,7 +7,8 @@ from urllib.parse import urlsplit
 
 from .answer import MAX_LINES, clean, compact, private_text, scope_unknown, validate
 from .facts import brief, messages
-from .transport import ModelError, chat, loopback, normalize
+from .readiness import ACTIONS, CATEGORIES
+from .transport import ModelError, chat, check_key, loopback, normalize
 
 
 PRIVATE_REPLY = ("army", "请移除路径或密钥后再提问")
@@ -27,6 +28,48 @@ _REFUSAL = re.compile(
 
 
 SUGGEST_SYSTEM = "仅输出最合适的建议编号，从1开始。全国数据不能证明本场原因。"
+COMPARE_SYSTEM = ("仅选一个适用的行动代码，只输出代码。D为师，L为生产线。"
+                  "gap为件，pct为百分比，organisation为组织度，active/requested为工厂数，"
+                  "need为资源缺口，daily_output为件/日。不要补全未知数据。")
+DIVISION_KEYS = {"gap", "fill_pct", "supply_pct", "organisation"}
+LINE_KEYS = {"active", "requested", "efficiency_pct", "daily_output", "steel_need", "rubber_need",
+             "oil_need", "aluminium_need", "tungsten_need", "chromium_need", "coal_need"}
+
+
+def _anonymous(rows, prefix, allowed):
+    if type(rows) is not list:
+        raise ValueError
+    result = []
+    for i, row in enumerate(rows, 1):
+        if type(row) is not dict or not row:
+            raise ValueError
+        if any(type(k) is not str or k not in allowed or type(v) not in (int, float) or not 0 <= v <= 1e12
+               for k, v in row.items()):
+            raise ValueError
+        if i <= 3:
+            result.append({"ref": f"{prefix}{i}", **row})
+    return result
+
+
+def _comparison_messages(data, options):
+    """Build a new, closed payload. Never reuse chat messages, names or local references."""
+    if type(data) is not dict or data.keys() != {"category", "divisions", "lines"}:
+        raise ValueError
+    category = data["category"]
+    if type(category) is not str or category not in CATEGORIES:
+        raise ValueError
+    if (type(options) not in (list, tuple) or not 2 <= len(options) <= len(ACTIONS)
+            or any(type(code) is not str or code not in ACTIONS for code in options)
+            or len(set(options)) != len(options)):
+        raise ValueError
+    payload = {"intent": "readiness", "category": category,
+               "divisions": _anonymous(data["divisions"], "D", DIVISION_KEYS),
+               "lines": _anonymous(data["lines"], "L", LINE_KEYS),
+               "options": {code: ACTIONS[code] for code in options}}
+    if not (payload["divisions"] or payload["lines"]):
+        raise ValueError
+    return [{"role": "system", "content": COMPARE_SYSTEM},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, allow_nan=False)}]
 
 
 def _diagnostic(local_lines, message):
@@ -61,6 +104,33 @@ class Coach:
             return False
         return bool(key and (key in raw or key in clean(raw)))
 
+    def compare(self, comparison, options, valid) -> str | None:
+        """At most one primary request. The caller owns the local fallback and revalidation."""
+        try:
+            payload = _comparison_messages(comparison, options)
+            profile = self.store.load()
+            if profile is None:
+                return None
+            host = urlsplit(normalize(profile).endpoint).hostname
+            key = self.store.key(profile)
+            check_key(key)
+            if not key and not loopback(host):
+                return None
+        except Exception:
+            return None
+        if not valid():
+            return None
+        try:
+            if self.store.load() != profile or self.store.key(profile) != key:
+                return None
+            result = self.send(profile, key, payload)
+            if self.store.load() != profile or self.store.key(profile) != key:
+                return None
+        except Exception:
+            return None
+        code = result.strip() if type(result) is str else ""
+        return code if code in options else None
+
     def suggest(self, question, facts, options, valid):
         """Pick one curated local row. Any doubt returns None and the caller keeps its own first row."""
         if not 2 <= len(options) <= 9 or private_text(question):
@@ -83,9 +153,11 @@ class Coach:
         if not valid():
             return None
         try:
-            if self.store.load() != profile:
+            if self.store.load() != profile or (key and self.store.key(profile) != key):
                 return None
             choice = self.send(profile, key, payload)
+            if self.store.load() != profile or (key and self.store.key(profile) != key):
+                return None
         except Exception:
             return None
         choice = choice.strip() if isinstance(choice, str) else ""

@@ -27,6 +27,8 @@ SOURCES = {
     "advisor/setup.html", "advisor/settings.py", "advisor/transport.py", "advisor/focus.py", "advisor/guide.py",
     "advisor/coach.py", "advisor/answer.py", "advisor/facts.py", "advisor/runtime.py",
     "advisor/capture.py", "advisor/observation.py", "advisor/references.py", "advisor/ocr.ps1",
+    "advisor/dialogue.py", "advisor/readiness.py", "advisor/materiel.py",
+    "advisor/council.py", "advisor/front.py", "advisor/strategy.py",
     "advisor/copilot/__init__.py", "advisor/copilot/clausewitz.py", "advisor/copilot/errors.py",
     "probe/pipe_client.py", "probe/modinstall.py", "probe/icons.py", "probe/codec_hoi.py",
 }
@@ -38,7 +40,7 @@ GAME_RUNNING_HINT = "钢铁雄心4 可能正在运行或无法确认进程状态
 
 def test_release_title_and_disconnected_instructions():
     descriptor = (MOD / "descriptor.mod").read_text(encoding="utf-8").splitlines()
-    assert {f'name="{TITLE}"', 'version="0.3.0"', 'supported_version="1.20.*"'} <= set(descriptor)
+    assert {f'name="{TITLE}"', 'version="0.4.0"', 'supported_version="1.20.*"'} <= set(descriptor)
     assert TITLE in (ROOT / "probe/使用说明.txt").read_text(encoding="utf-8").splitlines()[5]
     for lang in ("english", "simp_chinese"):
         text = (MOD / f"localisation/{lang}/ai_advisor_l_{lang}.yml").read_text(encoding="utf-8")
@@ -338,7 +340,7 @@ def distribution(tmp_path, monkeypatch):
 
 def test_distribution_exact_allowlist_runtime_and_batch_commands(distribution, tmp_path):
     package, out, dll, embed = distribution
-    assert package.DEFAULT_OUT == ROOT / "dist/hoi4-staff-officer-0.3.0.zip"
+    assert package.DEFAULT_OUT == ROOT / "dist/hoi4-staff-officer-0.4.0.zip"
     assert {"advisor/capture.py", "advisor/observation.py", "advisor/references.py", "advisor/ocr.ps1"} <= SOURCES
     assert package.build(out, dll, embed) == out
     assert package.check(out) == []
@@ -420,4 +422,4 @@ def test_check_fails_without_the_ocr_script(monkeypatch, tmp_path, capsys):
 
 def test_check_reports_the_release_version(capsys):
     assert entry.check() == 0
-    assert "0.3.0 OK" in capsys.readouterr().out
+    assert "0.4.0 OK" in capsys.readouterr().out

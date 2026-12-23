@@ -75,6 +75,16 @@ def _number(n):
     return type(n) in (int, float) and -1e12 <= n <= 1e12 and math.isfinite(n)
 
 
+def _own(block, tag):
+    _unique(block, {"owner", "country"})
+    return all(e.operator == "=" and e.value == tag for e in block.entries() if e.key in ("owner", "country"))
+
+
+def _scoped(country, key, tag):
+    block = country.block(key)
+    return block if block is not None and _own(block, tag) else None
+
+
 def _unique(block, names):
     # Clausewitz lists legitimately repeat keys. Only scalar readings and singleton containers must be unique.
     seen = set()
@@ -96,7 +106,7 @@ def _read(country, tag):
         if _number(n) and low <= n <= high:
             facts[key] = n if key in ("political_power", "command_power", "manpower") else round(n * scale, 2)
 
-    politics = country.block("politics") or country
+    politics = _scoped(country, "politics", tag) or country
     if politics is not country:
         _unique(politics, {"political_power"})
     put("political_power", politics.get("political_power", country.get("political_power")), low=-1e6)
@@ -107,14 +117,14 @@ def _read(country, tag):
     # Do not substitute manpower.ratio, a resource shortage, or a factory gap for these.
     put("manpower", country.get("manpower"))
     put("equipment_deficit", country.get("equipment_deficit"))
-    fuel = country.block("fuel_status")
+    fuel = _scoped(country, "fuel_status", tag)
     if fuel:
         _unique(fuel, {"fuel", "max_fuel"})
         stock, capacity = fuel.get("fuel"), fuel.get("max_fuel")
         if _number(stock) and _number(capacity) and capacity > 0:
             put("fuel_pct", stock / capacity, high=1, scale=100)
 
-    focus = country.block("focus")
+    focus = _scoped(country, "focus", tag)
     if focus:
         _unique(focus, {"current", "progress"})
         current = focus.get("current")
@@ -134,20 +144,22 @@ def _read(country, tag):
                 done.append(item)
         facts["completed"] = done
 
-    tech = country.block("technology")
-    slots = (tech and tech.block("slots")) or country.block("research") or country.block("research_status")
+    tech = _scoped(country, "technology", tag)
+    slots = (tech and _scoped(tech, "slots", tag)) or _scoped(country, "research", tag) or _scoped(country, "research_status", tag)
     if tech:
         _unique(tech, {"slots"})
     if slots:
-        names = [name.lower() for name, _ in slots.children() if name]
+        names = [name.lower() for name, item in slots.children() if name and _own(item, tag)]
         total = country.get("research_slot", country.get("research_slots"))
         if "empty" in names or (_number(total) and len(names) == total):
             facts["idle_research"] = names.count("empty")
 
-    units = country.block("units")
-    if units:
-        divisions = units.blocks("division")
-        facts["divisions"] = len(divisions)
+    units = _scoped(country, "units", tag)
+    if units is not None:
+        raw_divisions = units.blocks("division")
+        divisions = [division for division in raw_divisions if _own(division, tag)]
+        if divisions or not raw_divisions:
+            facts["divisions"] = len(divisions)
         supplies, organisations, days = [], [], []
         for division in divisions:
             _unique(division, {"army_current_supply_ratio", "max_supply", "organisation", "organization",
@@ -169,19 +181,20 @@ def _read(country, tag):
         if days:
             facts["no_supply_days_count"] = sum(d > 0 for d in days)
 
-    prod = country.block("production")
-    if prod:
+    prod = _scoped(country, "production", tag)
+    if prod is not None:
         _unique(prod, {"general_lines"})
-        military, naval = prod.blocks("military_lines"), prod.blocks("naval_lines")
+        military = [line for line in prod.blocks("military_lines") if _own(line, tag)]
+        naval = [line for line in prod.blocks("naval_lines") if _own(line, tag)]
         for lines, field, key in ((military, "active_factories", "active_mil"),
                                   (military, "requested_factories", "requested_mil"),
                                   (naval, "active_factories", "active_docks")):
             values = [line.get(field) for line in lines]
             if values and all(_number(v) and v >= 0 for v in values):
                 put(key, sum(values))
-        general = prod.block("general_lines")
+        general = _scoped(prod, "general_lines", tag)
         rows = [entry.value for entry in general.entries() if entry.key == "building"] if general else []
-        if rows and all(isinstance(row, Block) for row in rows) and all(
+        if rows and all(isinstance(row, Block) and _own(row, tag) for row in rows) and all(
                 entry.operator == "=" for entry in general.entries() if entry.key == "building"):
             counts = []
             for row in rows:
@@ -195,14 +208,18 @@ def _read(country, tag):
         for line in military + naval:
             _unique(line, {"active_factories", "requested_factories"})
             for block in line.blocks("resources"):
+                if not _own(block, tag):
+                    continue
                 for record in [block] + [r for _, r in block.children()]:
+                    if not _own(record, tag):
+                        continue
                     _unique(record, {"resource", "need"})
                     key, need = record.get("resource"), record.get("need")
                     if key in RESOURCES and _number(need) and need > 0:
                         shortages[key] = shortages.get(key, 0) + need
         if shortages:
             facts["resource_shortage"] = shortages
-    xp = country.block("experience_status")
+    xp = _scoped(country, "experience_status", tag)
     if xp:
         keys = tuple(key for _, key in XP_BRANCHES)
         _unique(xp, set(keys))
@@ -213,12 +230,12 @@ def _read(country, tag):
     return facts if len(facts) > 1 else {}
 
 
-def snapshot(tag, text):
-    """A missing or non-country payload means no evidence, never a zero-valued country."""
+def read_country(tag, text) -> tuple[dict, Block | None]:
+    """Validate once. The unwrapped block is temporary, even when no summary fields are available."""
     if not isinstance(tag, str) or not TAG.fullmatch(tag):
-        return {}
+        return {}, None
     if not isinstance(text, str) or not text or len(text) > 64 << 20:
-        return {}
+        return {}, None
     try:
         country = parse(text.rstrip("\0"))
         entries = country.entries()
@@ -226,21 +243,28 @@ def snapshot(tag, text):
         if len(entries) == 1 and entries[0].key in (None, tag, "country"):
             wrapper = entries[0]
             if wrapper.operator != "=" or not isinstance(wrapper.value, Block):
-                return {}
+                return {}, None
             country = wrapper.value
 
+        if not _own(country, tag):
+            return {}, None
         seen_tag = False
         for entry in country.entries():
             if entry.key == "tag":
                 if seen_tag or entry.operator != "=" or entry.value != tag:
-                    return {}
+                    return {}, None
                 seen_tag = True
             elif entry.key in (None, "country", "countries") or (
                     isinstance(entry.value, Block) and TAG.fullmatch(entry.key)):
-                return {}
-        return _read(country, tag)
+                return {}, None
+        return _read(country, tag), country
     except (CopilotError, ValueError, OverflowError):
-        return {}
+        return {}, None
+
+
+def snapshot(tag, text):
+    """A missing or non-country payload means no evidence, never a zero-valued country."""
+    return read_country(tag, text)[0]
 
 
 def brief(question, facts):

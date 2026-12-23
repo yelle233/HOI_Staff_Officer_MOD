@@ -223,6 +223,27 @@ def test_patch_description_needs_the_exact_title_and_is_never_a_wiki_source():
     assert library.lookup("battle", "1.20.2.1") == ()
 
 
+def test_flat_patch_description_separates_a_subsequent_unrelated_fix():
+    text = STEAM_PATCH_META.replace('on accident', "on accident Fixed a bug where non-host clients can't lower subject autonomy")
+    lib, _ = make({PATCH: text})
+    assert [r.code for r in lib.lookup('patch', '1.20.2.1')] == ['patch']
+
+
+@pytest.mark.parametrize('qualifier', ['Not ', 'For DLC only: ', '1.19.0: '])
+def test_flat_patch_description_preserves_denials_and_version_scope(qualifier):
+    text = STEAM_PATCH_META.replace('Fixed a bug', qualifier + 'Fixed a bug').replace(
+        'on accident', "on accident Fixed a bug where non-host clients can't lower subject autonomy")
+    lib, _ = make({PATCH: text})
+    assert not lib.lookup('patch', '1.20.2.1')
+
+
+def test_a_contradicting_paragraph_still_rejects_the_flat_patch_fix():
+    text = STEAM_PATCH_META.replace('on accident', "on accident Fixed a bug where non-host clients can't lower subject autonomy")
+    text += '<p>It is false that this fixed players being kicked from MP games.</p>'
+    lib, _ = make({PATCH: text})
+    assert not lib.lookup('patch', '1.20.2.1')
+
+
 def test_client_challenge_pages_are_refused_even_with_matching_text():
     challenge = ('<title>Client Challenge 1.20.2.1</title>'
                  '<meta name="Description" content="Fixed a bug where legit clients would get kicked from MP games">')

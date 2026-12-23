@@ -15,6 +15,7 @@ import modinstall  # noqa: E402
 import pipe_client  # noqa: E402
 from advisor import __main__ as entry  # noqa: E402
 from advisor import runtime  # noqa: E402
+from advisor.answer import clean  # noqa: E402
 from advisor.coach import Coach  # noqa: E402
 from advisor.focus import FocusIndex  # noqa: E402
 from advisor.settings import Store  # noqa: E402
@@ -1039,7 +1040,7 @@ def test_help_is_portable_and_exits_zero():
 def test_check_imports_runtime_and_settings_without_game():
     result = run_module("--check")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "随军参谋 0.3.0 OK" in result.stdout
+    assert "随军参谋 0.4.0 OK" in result.stdout
 
 
 def test_check_fails_when_setup_page_is_missing(monkeypatch, capsys, tmp_path):
@@ -1833,3 +1834,381 @@ def test_strategy_and_veteran_experience_still_reach_the_coach(tmp_path):
     ask(ctx, "陆军经验怎么花")
     ask(ctx, "老玩家经验还有多少")
     assert len(ctx.sent) == 2
+
+
+# ---------------------------------------------------------------- campaign desks
+
+READINESS_QUESTION = "哪个师最缺步兵装备，应该调哪条生产线？"
+CHAIN = '''units={division={id={id=19 type=51} name="三师"
+  equipment={equipment={archetype=infantry_equipment amount=760 required=1000}}}}
+  production={military_lines={id=47 archetype=infantry_equipment active_factories=2
+  requested_factories=3 factory_efficiencies={10 30 90} resources={resource=steel need=2}}
+  equipments={equipment={archetype=infantry_equipment amount=0}}}'''
+
+
+def newest(ctx):
+    return " ".join(ctx.session.history[0][1])
+
+
+def comparing(tmp_path, model, body=CHAIN, log=SINGLE):
+    ctx = make(tmp_path, profile=True, countries={"GER": body}, model=model, log=log)
+    ctx.session.supported = True
+    ctx.session.capture_factory = lambda *_: FakeCapture([])
+    return ctx
+
+
+def test_temporary_detail_uses_exact_snapshot_validation():
+    from advisor.facts import read_country, snapshot
+
+    laws = "politics={ideas={war_economy limited_exports}}"
+    for body in (laws, "GER={" + laws + "}", "country={tag=GER " + laws + "}"):
+        facts, country = read_country("GER", body)
+        assert facts == snapshot("GER", body) == {}
+        assert country.block("politics").block("ideas").bare() == ["war_economy", "limited_exports"]
+    for body in ("FRA={" + laws + "}", "tag=GER tag=GER " + laws, "tag=FRA " + laws,
+                 "countries={" + laws + "}", "country={" + laws + "} tag=GER", "tag=GER {"):
+        assert read_country("GER", body) == ({}, None)
+
+
+def test_offline_readiness_chain_reads_once_and_sources_keep_selection(tmp_path):
+    ctx = make(tmp_path, countries={"GER": CHAIN})
+    ctx.session.supported = True
+    ctx.session.capture_factory = lambda *_: FakeCapture([])
+    ask(ctx, READINESS_QUESTION)
+    assert all(s in newest(ctx) for s in ("三师", "240", "钢"))
+    assert 1 <= len(ctx.session.history[0][1]) <= 4 and ctx.client.count("country") == 1
+    ask(ctx, "出处")
+    assert "本国" in newest(ctx) and ctx.client.count("country") == 1
+    ask(ctx, "那条线呢")
+    assert "20%" in newest(ctx) and ctx.client.count("country") == 2
+    ask(ctx, "紧急提示")
+    ask(ctx, "那条线呢")
+    assert "20%" not in newest(ctx) and not ctx.sent and not ctx.coach.asks
+
+
+def test_direct_supply_stock_and_line_measurements_are_local_and_fresh(tmp_path):
+    body = CHAIN.replace("name=", "army_current_supply_ratio=0.35 max_supply=1 name=")
+    ctx = comparing(tmp_path, "check", body.replace("amount=0", "amount=123"))
+    for count, (question, value) in enumerate([("哪个师补给最低", "35%"), ("步兵装备库存多少", "123"),
+                                              ("生产线效率", "20%")], 1):
+        ask(ctx, question)
+        assert value in newest(ctx) and ctx.client.count("country") == count
+    ctx.countries["GER"] = body.replace("0.35", "0.42")
+    ask(ctx, "三师补给多少")
+    assert "42%" in newest(ctx) and not ctx.sent and not ctx.coach.asks
+
+
+def test_goal_never_shared(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, "这局我想发展装甲部队")
+    ask(ctx, "下一步做什么")
+    assert not ctx.sent and "燃料" in newest(ctx)
+    ask(ctx, "我的目标")
+    assert "装甲" in newest(ctx)
+    ask(ctx, "清空对话")
+    ask(ctx, "我的目标")
+    assert "装甲" not in newest(ctx) and not ctx.sent
+
+
+def test_goals_inform_related_advice_not_direct_numeric_readings(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, "设定目标：装甲部队")
+    ask(ctx, "我应该怎么分配军工")
+    assert "燃料" in newest(ctx)
+    ask(ctx, "燃料还有多少")
+    assert "10%" in newest(ctx) and "装甲" not in newest(ctx)
+
+
+def test_goal_progress_does_not_replace_active_focus(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ask(ctx, "本局目标：乙国策")
+    ask(ctx, "甲国策怎么走")
+    assert ctx.session.focus.target == "GER_a"
+    ask(ctx, "下一步做什么")
+    assert "乙国策" in newest(ctx) and ctx.session.focus.target == "GER_a" and not ctx.sent
+
+
+def test_council_and_front_use_the_valid_current_country_only(tmp_path):
+    laws = "politics={ideas={war_economy limited_exports}}"
+    ctx = make(tmp_path, profile=True, countries={"GER": "GER={" + laws + "}", "FRA": "tag=GER " + laws})
+    ask(ctx, "目前的法案是什么")
+    assert "战时经济" in newest(ctx) and "有限出口" in newest(ctx)
+    ask(ctx, "出处")
+    assert "法案" in newest(ctx)
+    ask(ctx, "这条战线能打包围圈吗")
+    assert "无法" in newest(ctx) and not ctx.session.sources
+    ctx.state["player"] = "FRA"
+    ask(ctx, "目前的法案是什么")
+    assert "战时经济" not in newest(ctx) and not ctx.sent
+
+
+def test_only_active_topic_handles_continue(tmp_path):
+    divs = " ".join(f'division={{id={i} name="甲{i}" army_current_supply_ratio={i} max_supply=10}}'
+                    for i in range(1, 5))
+    ctx = make(tmp_path, profile=True, countries={"GER": "units={" + divs + "}"})
+    ask(ctx, "哪个师补给最低")
+    assert "继续" in newest(ctx)
+    ask(ctx, "出处")
+    ask(ctx, "继续")
+    assert "甲4" in newest(ctx) and not ctx.sent
+    ask(ctx, "目前的法案是什么")
+    ask(ctx, "那条线呢")
+    assert "甲4" not in newest(ctx) and not ctx.sent
+
+
+def test_fixed_lookups_do_not_receive_goals_or_detail_text(tmp_path):
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True))
+    ctx.session.supported = True
+    ctx.session.capture_factory = lambda *_: FakeCapture([])
+    topics = []
+    ctx.session.library.lookup = lambda topic, version: topics.append(topic) or ()
+    ask(ctx, "这局我想查 Wiki 生产秘密甲")
+    ask(ctx, "装备核对：查攻略 生产秘密乙")
+    assert not topics
+    ask(ctx, "查 Wiki 秘密丙的生产线效率")
+    assert topics == ["production"] and not ctx.sent
+
+
+@pytest.mark.parametrize("colon", ["：", ":"])
+def test_manual_reports_and_malformed_details_never_become_chat(tmp_path, colon):
+    ctx = comparing(tmp_path, "check")
+    ask(ctx, f"装备核对{colon}步兵装备 需求1000 已配760 库存0 日产12 全国缺口480 日净增8")
+    assert "240" in newest(ctx) and "60" in newest(ctx)
+    ask(ctx, "出处")
+    assert "玩家" in newest(ctx)
+    ctx.countries["GER"] = "country={tag=FRA}"
+    for q in ("装备核对", f"装备核对{colon}私人文本", "那条线呢", "它的编制呢", "三师补给多少", "第19师", "本局目标"):
+        ask(ctx, q)
+    ctx.client.replies["country"] = b"invalid"
+    ask(ctx, "第2条生产线库存")
+    assert not ctx.sent and not ctx.coach.asks
+
+
+def test_known_names_without_intent_do_not_reach_chat_or_later_history(tmp_path):
+    body = '''units={division={name="铠甲星"}}
+              theatres={theatre={orders_group={name="群星甲"} field_marshal_group={name="群星乙"
+                        orders_group={name="群星丙"}}}}
+              characters={character={name="艾森Ａ"}}
+              production={military_lines={name="彩虹乙"}}'''
+    ctx = make(tmp_path, profile=True, countries={"GER": body}, model=model_reply(("fuel", "advice", "暂停演习")))
+    for name in ("铠甲星", "群星甲", "群星乙", "群星丙", "艾森A", "彩虹乙"):
+        ask(ctx, name + "接下来呢")
+        assert not ctx.sent and not ctx.coach.asks
+    ask(ctx, "这局我想发展装甲部队")
+    ask(ctx, "燃料用得太快该怎么办")
+    assert len(ctx.sent) == 1 and len(ctx.sent[0]) == 2
+    assert not any(s in str(ctx.sent) for s in ("铠甲星", "群星", "艾森", "彩虹乙", "装甲部队"))
+
+
+def test_desk_failure_never_falls_back_to_chat(tmp_path, monkeypatch):
+    ctx = comparing(tmp_path, "check")
+
+    def error(*args):
+        raise ValueError("private detail")
+
+    monkeypatch.setattr(ctx.session.desk.readiness, "answer", error)
+    ask(ctx, "三师补给多少")
+    assert "本次明细无法核对" in newest(ctx) and not ctx.sent and not ctx.session.sources
+
+
+def test_comparison_is_anonymous_then_normal_chat_has_no_private_context(tmp_path):
+    from advisor.readiness import ACTIONS
+
+    body = CHAIN.replace('name="三师"', 'name="紫鹭" location=934311').replace("id=47", 'name="青松" id=856711')
+    ctx = comparing(tmp_path, "check", body, log=MULTI)
+    ask(ctx, "这局我想发展装甲部队")
+    ask(ctx, "紫鹭的补给")
+    assert not ctx.sent
+    ask(ctx, "秘密问句：" + READINESS_QUESTION)
+    assert "紫鹭" in newest(ctx) and "240" in newest(ctx) and clean(ACTIONS["check"]) in newest(ctx)
+    assert len(ctx.sent) == 1 and len(ctx.sent[0]) == 2 and ctx.client.count("country") == 4
+    data = json.loads(ctx.sent[0][1]["content"])
+    assert data["intent"] == "readiness" and data["category"] == "infantry_equipment"
+    assert data["divisions"][0]["gap"] == 240 and data["lines"][0]["steel_need"] == 2
+    assert data["divisions"][0]["ref"] == "D1" and data["lines"][0]["ref"] == "L1"
+    ctx.coach.send = lambda _, key, messages: ctx.sent.append(messages) or model_reply(("fuel", "advice", "暂停演习"))
+    ask(ctx, "燃料用得太快该怎么办")
+    assert len(ctx.sent) == 2 and len(ctx.sent[1]) == 2
+    assert all(term not in str(ctx.sent) for term in ("秘密问句", "紫鹭", "青松", "934311", "856711", "装甲部队"))
+
+
+@pytest.mark.parametrize("supported,log", [(False, SINGLE), (True, "")])
+def test_comparison_needs_recognized_build_and_mode(tmp_path, supported, log):
+    ctx = comparing(tmp_path, "check", log=log)
+    ctx.session.supported = supported
+    ask(ctx, READINESS_QUESTION)
+    assert "240" in newest(ctx) and not ctx.sent and ctx.client.count("country") == 1
+
+
+@pytest.mark.parametrize("change", ["remove", "identity", "line", "amount", "stock"])
+def test_slow_comparison_drops_stale_rows_and_selection_even_on_failure(tmp_path, change):
+    def update():
+        ctx.countries["GER"] = {
+            "remove": "units={}",
+            "identity": CHAIN.replace("id=19", "id=98"),
+            "line": CHAIN.replace("id=47", "id=66"),
+            "amount": CHAIN.replace("760", "900"),
+            "stock": CHAIN.replace("amount=0", "amount=500"),
+        }[change]
+        if change == "amount":
+            raise TimeoutError
+        return "check"
+
+    ctx = comparing(tmp_path, update)
+    ask(ctx, READINESS_QUESTION)
+    assert len(ctx.sent) == 1 and ctx.client.count("country") == 2
+    assert "240" not in newest(ctx) and "重新" in newest(ctx) and not ctx.session.sources
+    ask(ctx, "那条线呢")
+    assert "20%" not in newest(ctx) and len(ctx.sent) == 1
+
+
+def test_clock_and_unrelated_readings_do_not_invalidate_a_comparison(tmp_path):
+    from advisor.readiness import ACTIONS
+
+    def update():
+        ctx.countries["GER"] += " manpower=42"
+        ctx.client.replies["country"] = lambda tag: "2.0\x1f" + ctx.countries[tag]
+        return "check"
+
+    ctx = comparing(tmp_path, update)
+    ask(ctx, READINESS_QUESTION)
+    assert clean(ACTIONS["check"]) in newest(ctx) and "240" in newest(ctx)
+    assert ctx.client.count("country") == 2
+
+
+def test_comparison_player_switch_clears_goal_and_rechecks_new_country(tmp_path):
+    def switch():
+        ctx.state["player"] = "FRA"
+        return "check"
+
+    ctx = comparing(tmp_path, switch)
+    ctx.countries["FRA"] = CHAIN.replace("三师", "四师").replace("760", "800")
+    ask(ctx, "设定目标：装甲")
+    ask(ctx, READINESS_QUESTION)
+    assert len(ctx.sent) == 1 and not ctx.session.history and not ctx.session.sources
+    ask(ctx, "我的目标")
+    assert "装甲" not in newest(ctx)
+    ask(ctx, "四师缺多少步兵装备")
+    assert "200" in newest(ctx) and "三师" not in newest(ctx) and len(ctx.sent) == 1
+
+
+def test_changed_campaign_before_comparison_sends_nothing(tmp_path):
+    ctx = comparing(tmp_path, "check")
+
+    def changed(tag):
+        ctx.log_path.write_text(SINGLE + SINGLE, encoding="utf-8")
+        return "1.0\x1f" + CHAIN
+
+    ctx.client.replies["country"] = changed
+    ask(ctx, READINESS_QUESTION)
+    assert not ctx.sent and not ctx.session.history
+
+
+def test_malformed_local_command_cannot_trigger_comparison_or_chat(tmp_path):
+    ctx = comparing(tmp_path, "check")
+    for q in ("装备核对 " + READINESS_QUESTION, "它的日产呢", "那条线的投入呢"):
+        ask(ctx, q)
+        assert not ctx.sent and not ctx.coach.asks
+
+
+def test_invalid_choice_keeps_only_local_action_and_readings(tmp_path):
+    from advisor.readiness import ACTIONS
+
+    ctx = comparing(tmp_path, "check 伪造结果")
+    ask(ctx, READINESS_QUESTION)
+    assert len(ctx.sent) == 1 and ctx.client.count("country") == 2
+    assert clean(ACTIONS["resource"]) in newest(ctx) and "伪造结果" not in newest(ctx)
+
+
+def test_disconnect_during_comparison_drops_goal_selection_and_sources(tmp_path):
+    def lose_connection():
+        ctx.state["pid"] = 43
+        return "check"
+
+    ctx = comparing(tmp_path, lose_connection)
+    ask(ctx, "设定目标：装甲")
+    with pytest.raises(runtime.Disconnected):
+        ask(ctx, READINESS_QUESTION)
+    assert not ctx.session.connected and not ctx.session.history and not ctx.session.sources
+    assert "装甲" not in str(ctx.session.desk.strategy.answer("我的目标", {"tag": "GER"}, None))
+    assert len(ctx.sent) == 1
+
+
+def test_hint_exception_fails_closed(tmp_path, monkeypatch):
+    ctx = make(tmp_path, profile=True)
+
+    def fail(*args):
+        raise ValueError("local detail")
+
+    monkeypatch.setattr(ctx.session.desk.strategy, "hint", fail)
+    ask(ctx, "应该怎么安排生产")
+    assert "本次明细无法核对" in newest(ctx) and not ctx.sent
+
+
+@pytest.mark.parametrize("follow", ["然后呢", "具体怎么调", "继续"])
+def test_a_strategy_follow_up_refreshes_locally_after_a_stock_change(tmp_path, follow):
+    ctx = comparing(tmp_path, "resource")
+    ask(ctx, READINESS_QUESTION)
+    ask(ctx, "出处")
+    sent = len(ctx.sent)
+    ctx.countries["GER"] = CHAIN.replace("amount=0", "amount=320").replace("760", "800")
+    ask(ctx, follow)
+    text = newest(ctx)
+    assert "增援" in text and "200" in text and "240" not in text
+    assert len(ctx.sent) == sent and not ctx.coach.asks
+
+
+def test_the_resource_follow_up_names_the_trade_step_and_the_steel_shortage(tmp_path):
+    ctx = comparing(tmp_path, "resource")
+    ask(ctx, READINESS_QUESTION)
+    ask(ctx, "然后呢")
+    text = newest(ctx)
+    assert "贸易" in text and "钢" in text
+
+
+def test_a_replaced_line_identity_asks_for_reselection_without_the_old_share(tmp_path):
+    ctx = comparing(tmp_path, "resource")
+    ask(ctx, READINESS_QUESTION)
+    ctx.countries["GER"] = CHAIN.replace("id=47", "id=66")
+    ask(ctx, "然后呢")
+    assert "重新指定" in newest(ctx) and "20%" not in newest(ctx)
+
+
+def test_a_retooled_line_asks_for_reselection_without_the_old_share(tmp_path):
+    ctx = comparing(tmp_path, "resource")
+    ask(ctx, READINESS_QUESTION)
+    ctx.countries["GER"] = CHAIN.replace("military_lines={id=47 archetype=infantry_equipment",
+                                         "military_lines={id=47 archetype=artillery_equipment")
+    ask(ctx, "然后呢")
+    assert "重新指定" in newest(ctx) and "20%" not in newest(ctx)
+
+
+def test_an_explicitly_foreign_top_level_owner_reads_nothing():
+    from advisor.facts import read_country
+    body = "owner=FRA units={division={army_current_supply_ratio=0.1 max_supply=1 organisation=5}}"
+    assert read_country("GER", "tag=GER " + body) == ({}, None)
+    assert read_country("GER", "tag=GER owner=GER owner=GER units={}") == ({}, None)
+
+
+def test_a_foreign_division_contributes_no_supply_or_organisation_aggregate():
+    from advisor.facts import read_country
+    body = ('tag=GER units={division={owner=FRA army_current_supply_ratio=0.1 max_supply=1 organisation=5}}')
+    facts, _ = read_country("GER", body)
+    assert "supply_min_pct" not in facts and "org_min" not in facts
+
+
+def test_a_bare_resource_shortage_question_is_a_local_reading(tmp_path):
+    ctx = comparing(tmp_path, "check")
+    ask(ctx, "资源缺口")
+    assert "钢" in newest(ctx) and not ctx.sent and not ctx.coach.asks
+
+
+def test_a_short_name_does_not_hijack_ordinary_questions_but_explicit_ones_stay_local(tmp_path):
+    body = 'units={division={id=1 name="一"}} characters={character={name="甲"}}'
+    ctx = make(tmp_path, profile=True, countries={"GER": body}, model=model_reply(("army", "advice", "先看装甲")))
+    ask(ctx, "我想了解一下装甲")
+    assert ctx.sent
+    sent = len(ctx.sent)
+    ask(ctx, "一的装备呢")
+    ask(ctx, "甲接下来呢")
+    assert len(ctx.sent) == sent and "请说明" in newest(ctx)

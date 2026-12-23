@@ -2,7 +2,7 @@ import importlib
 import sys
 from pathlib import Path
 
-HELP = """随军参谋 0.3.0
+HELP = """随军参谋 0.4.0（实验版）
 
 用法：
   python -m advisor            启动，等待游戏并回答问题（仅 Windows）
@@ -36,7 +36,7 @@ def check():
     if snapshot("GER", "fuel_status={fuel=10 max_fuel=100}").get("fuel_pct") != 10:
         print("检查失败：快照结果不正确")
         return 1
-    print("随军参谋 0.3.0 OK")
+    print("随军参谋 0.4.0 OK")
     return 0
 
 
