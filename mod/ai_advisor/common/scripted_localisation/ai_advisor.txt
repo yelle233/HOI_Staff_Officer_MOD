@@ -18,3 +18,10 @@ defined_text = {
 		localization_key = AI_ADVISOR_STATUS
 	}
 }
+
+defined_text = {
+	name = GetAiAdvisorAlert
+	text = {
+		localization_key = AI_ADVISOR_ALERT
+	}
+}

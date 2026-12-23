@@ -175,6 +175,15 @@ def test_localisation_ambiguity_and_foreign_or_unknown_tree(tmp_path):
     for target in ["ENG_start", "他国国策", "归属不明", "重复名称"]:
         assert "天" not in reply(index, target)
     assert index.answer("GER_start_extra", {"tag": "GER", "completed": []}) == []
+    assert index.answer("军用工厂和船坞现在产什么好", {"tag": "GER", "completed": []}) == []
+
+
+def test_foreign_four_char_focus_title_never_hijacks_general_question(tmp_path):
+    rules(tmp_path, 'focus_tree = { focus = { id = FRA_military_factories cost = 10 } }',
+          'FRA_military_factories:0 "军用工厂"\n')
+    index = FocusIndex(tmp_path)
+    assert index.answer("军用工厂和船坞现在产什么好", {"tag": "GER", "completed": []}) == []
+    assert index.navigate("军用工厂和船坞现在产什么好", {"tag": "GER", "completed": []}) == []
 
 
 @pytest.mark.parametrize("bad", [

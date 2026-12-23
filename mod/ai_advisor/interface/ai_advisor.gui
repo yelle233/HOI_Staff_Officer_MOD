@@ -4,6 +4,7 @@ guiTypes = {
 		orientation = LOWER_LEFT
 		position = { x = 10 y = -80 }
 		size = { width = 94 height = 31 }
+		clipping = no
 
 		buttonType = {
 			name = "ai_advisor_toggle"
@@ -24,6 +25,28 @@ guiTypes = {
 			maxHeight = 20
 			format = center
 			alwaystransparent = yes
+		}
+
+		containerWindowType = {
+			name = "ai_advisor_alert_bubble"
+			position = { x = 100 y = -2 }
+			size = { width = 310 height = 35 }
+			background = {
+				name = "Background"
+				spriteType = "console_background"
+				alwaystransparent = yes
+			}
+
+			instantTextBoxType = {
+				name = "ai_advisor_alert_text"
+				position = { x = 10 y = 8 }
+				text = "AI_ADVISOR_ALERT_VIEW"
+				font = "hoi_16mbs"
+				maxWidth = 290
+				maxHeight = 20
+				format = left
+				alwaystransparent = yes
+			}
 		}
 	}
 

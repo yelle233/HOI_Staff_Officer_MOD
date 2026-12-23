@@ -29,7 +29,7 @@ MARKERS_KEY = "AI_ADVISOR_MARKERS"
 SINGLE = "Launching SINGLEPLAYER-game\n"
 MULTI = "Launching MULTIPLAYER-game\n"
 ALLOWED_CMDS = {"status", "loc.hex", "player", "country", "loc.set", "submit.poll"}
-ALLOWED_KEYS = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE"}
+ALLOWED_KEYS = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE", "AI_ADVISOR_ALERT"}
 GFX = """spriteTypes = {
     spriteType = { name = "GFX_pol_power" texturefile = "gfx/texticons/pol.dds" }
     spriteType = { name = "GFX_fuel_texticon" texturefile = "gfx/texticons/fuel.dds" }
@@ -830,6 +830,20 @@ def test_alert_list_without_facts_says_unchecked(tmp_path):
     ctx.session.step()
     assert UNCHECKED in ctx.client.last_log()
     assert "现在没有紧急提示" not in ctx.client.last_log()
+
+
+def test_alert_bubble_shows_active_alert_and_clears_when_resolved(tmp_path):
+    ctx = make(tmp_path, countries={"GER": country_text(THREE_ALERTS)}, polls=["第一问"])
+    assert ctx.client.log_values("AI_ADVISOR_ALERT")[-1] == ""
+    ctx.session.step()
+    ctx.clock.t = 10
+    ctx.session.step()
+    bubble = ctx.client.log_values("AI_ADVISOR_ALERT")[-1]
+    assert "紧急(3)：" in bubble and "投降进度" in bubble
+    ctx.countries["GER"] = country_text(RESOLVED_TEXT)
+    ctx.clock.t = 15
+    ctx.session.step()
+    assert ctx.client.log_values("AI_ADVISOR_ALERT")[-1] == ""
 
 
 def test_alert_list_refreshes_on_request(tmp_path):

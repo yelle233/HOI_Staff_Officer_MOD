@@ -24,7 +24,8 @@ from .settings import Store, read_percent
 from .transport import chat, warmup_tls
 
 PLUGIN_VERSION = "0.2.0"
-ALERT_INTERVAL = 60
+ALERT_INTERVAL = 10
+ALERT_ACTIVE_INTERVAL = 5
 LOG_INTERVAL = 1
 RETRY_SECONDS = 2
 STEP_SECONDS = 0.03
@@ -39,6 +40,7 @@ KEY_MARKERS = "AI_ADVISOR_MARKERS"
 KEY_LOG = "AI_ADVISOR_LOG"
 KEY_STATUS = "AI_ADVISOR_STATUS"
 KEY_TITLE = "AI_ADVISOR_TITLE"
+KEY_ALERT = "AI_ADVISOR_ALERT"
 TITLE = "随军参谋"
 RESTRICTED = "联机请先征得房主同意；本版本只读取你自己的国家数据。"
 OFFLINE_HINT = "未设置模型，目前只显示本地判断。"
@@ -184,6 +186,8 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
+        self.auto_alerts = False
+        self._auto_probe = None
         self.anchor = None
         self.local = (None, None, 0)
         self._generation = 0
@@ -246,6 +250,8 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
+        self.auto_alerts = False
+        self._auto_probe = None
         self.anchor = None
         self.player = None
         self.last_check = None
@@ -255,6 +261,7 @@ class Session:
         self._write_log()
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_READY)
+        self._write(KEY_ALERT, "")
         return True
 
     def _read_encoding(self):
@@ -305,7 +312,16 @@ class Session:
             if local != self.local:
                 self._refresh(local, None)
         self._sync_capture(self.local)
-        if not self.paused and self.anchor is not None and now - self.anchor >= ALERT_INTERVAL:
+        if self.paused and self.auto_alerts and self.local[0] in ("single", "multi"):
+            if self._auto_probe is None or now - self._auto_probe >= ALERT_ACTIVE_INTERVAL:
+                self._auto_probe = now
+                player = self._read_player()
+                if player is not None:
+                    self.player = player
+                    self._accept(player)
+                    self._check_alerts()
+        alert_wait = ALERT_ACTIVE_INTERVAL if self.alerts.active else ALERT_INTERVAL
+        if not self.paused and self.anchor is not None and now - self.anchor >= alert_wait:
             self.anchor = now
             self._check_alerts()
         # A question already queued when the frame appeared cannot belong to that frame.
@@ -776,6 +792,8 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
+        self.auto_alerts = False
+        self._auto_probe = None
         self.anchor = None
         self.local = local
         self.player = player
@@ -783,6 +801,8 @@ class Session:
         self._write_log()
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_NEW_GAME)
+        self._write(KEY_ALERT, "")
+        self._auto_probe = None
 
     def _clear(self):
         self.coach.reset()
@@ -833,11 +853,20 @@ class Session:
         if self.alerts.active != before:
             self.more = []
         self._write(KEY_TITLE, self._title())
+        self._write(KEY_ALERT, self._alert_bubble())
         if self.had_alerts and not self.alerts.active:
             self._write(KEY_STATUS, STATUS_RESOLVED)
         elif new:
             self._write(KEY_STATUS, STATUS_ALERT)
         self.had_alerts = bool(self.alerts.active)
+
+    def _alert_bubble(self):
+        active = list(self.alerts.active.values())
+        if not active:
+            return ""
+        icon, body = active[0]
+        prefix = "§Y紧急(%d)：§!" % len(active) if len(active) > 1 else "§Y紧急：§!"
+        return prefix + self._render(icon, body, self.player)
 
     def _check_alerts(self):
         self._require_process()
@@ -951,6 +980,7 @@ def run():
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
     client = pipe_client.Client(pipe_client.PipeTransport())
     session = Session(client, coach, FocusIndex, game_log)
+    session.auto_alerts = True
     seen_game = False
     failures = 0
     last_hint = None

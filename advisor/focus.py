@@ -186,15 +186,21 @@ class _Rules:
         uncertain = len(available) != avail_total or has_branch_or_bypass
         self.nodes[key] = _Focus(owners, shared, _days(cost, costs), needs, available, uncertain)
 
-    def match(self, question):
+    def match(self, question, tag=None):
         keys = {key for key in re.findall(r"[A-Za-z0-9_]+", question) if key in self.nodes}
         if keys:
             return keys
-        # Short titles can also be ordinary words in unrelated questions.
+        # Only match Chinese focus titles when the question explicitly asks about a focus/route
+        # or names the focus directly, never random 4-char terms like "军用工厂" in general chat.
         explicit = re.search(r"国策|路线|前置|互斥|走|点什么|怎么点|解锁|多少天", question)
         standalone = question.strip(" \t\r\n？?。！!")
         matches = [key for key, name in self.names.items() if name and name in question
-                   and (explicit or name == standalone or len(name) >= 4)]
+                   and (explicit or name == standalone)]
+        if matches and tag and "国策" not in question and not any(self.names[k] == standalone for k in matches):
+            own = [k for k in matches if tag in self.nodes[k].owners or (self.nodes[k].shared and not self.nodes[k].owners)]
+            if not own:
+                return set()
+            matches = own
         longest = max((len(self.names[key]) for key in matches), default=0)
         return {key for key in matches if len(self.names[key]) == longest}
 
@@ -459,7 +465,7 @@ class FocusIndex:
 
     def answer(self, question: str, facts: dict) -> list[tuple[str, str]]:
         rules = self._rules
-        keys = rules.match(question)
+        keys = rules.match(question, tag=facts.get("tag"))
         if not keys:
             if not re.fullmatch(r"(?:请问)?(?:我(?:的|国)?|本国)?(?:现在|当前|目前)(?:在走|正在走|正在点|选的|的)?(?:什么|啥)国策[？?。！! ]*", question.strip()):
                 return []
@@ -477,7 +483,7 @@ class FocusIndex:
         tag = facts.get("tag")
         if self._nav and self._nav["tag"] != tag:
             self.reset()
-        keys = rules.match(question)
+        keys = rules.match(question, tag=tag)
         if visible is not None and ((keys and visible not in keys) or (not keys and self.target and visible != self.target)):
             self.reset()
             return [("focus", "目标与提示不同，请指定国策编号")]
