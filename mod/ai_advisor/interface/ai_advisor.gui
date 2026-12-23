@@ -1,0 +1,109 @@
+guiTypes = {
+	containerWindowType = {
+		name = "ai_advisor_toggle_window"
+		orientation = LOWER_LEFT
+		position = { x = 10 y = -80 }
+		size = { width = 94 height = 31 }
+
+		buttonType = {
+			name = "ai_advisor_toggle"
+			position = { x = 0 y = 0 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "AI_ADVISOR_TITLE"
+			buttonFont = "hoi_16mbs"
+			shortcut = "F8"
+			pdx_tooltip = "AI_ADVISOR_TOGGLE_TIP"
+		}
+
+		buttonType = {
+			name = "ai_advisor_ironman"
+			position = { x = 0 y = 0 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = "AI_ADVISOR_TITLE"
+			buttonFont = "hoi_16mbs"
+			pdx_tooltip = "AI_ADVISOR_IRONMAN_TIP"
+		}
+	}
+
+	containerWindowType = {
+		name = "ai_advisor_window"
+		orientation = LOWER_LEFT
+		position = { x = 10 y = -590 }
+		size = { width = 420 height = 490 }
+		moveable = yes
+
+		background = {
+			name = "Background"
+			quadTextureSprite = "GFX_tiled_window_2b_border"
+		}
+
+		instantTextBoxType = {
+			name = "ai_advisor_title"
+			position = { x = 16 y = 12 }
+			text = "AI_ADVISOR_TITLE"
+			font = "hoi_18"
+			maxWidth = 300
+			maxHeight = 24
+		}
+
+		buttonType = {
+			name = "ai_advisor_close"
+			orientation = UPPER_RIGHT
+			position = { x = -44 y = 10 }
+			quadTextureSprite = "GFX_closebutton"
+			pdx_tooltip = "AI_ADVISOR_CLOSE"
+		}
+
+		containerWindowType = {
+			name = "ai_advisor_log_container"
+			position = { x = 16 y = 44 }
+			size = { width = 388 height = 340 }
+			background = {
+				name = "Background"
+				quadTextureSprite = "GFX_tiled_window_transparent"
+			}
+			clipping = yes
+			verticalScrollbar = "right_vertical_slider"
+			scroll_wheel_factor = 40
+			smooth_scrolling = yes
+
+			instantTextBoxType = {
+				name = "ai_advisor_log"
+				position = { x = 0 y = 0 }
+				text = "AI_ADVISOR_LOG"
+				font = "hoi_16mbs"
+				maxWidth = 370
+				maxHeight = 800
+				format = left
+			}
+		}
+
+		instantTextBoxType = {
+			name = "ai_advisor_status"
+			position = { x = 16 y = 392 }
+			text = "AI_ADVISOR_STATUS"
+			font = "hoi_16mbs"
+			maxWidth = 388
+			maxHeight = 20
+		}
+
+		containerWindowType = {
+			name = "ai_advisor_input_frame"
+			position = { x = 16 y = 416 }
+			size = { width = 388 height = 34 }
+			background = {
+				name = "Background"
+				quadTextureSprite = "GFX_tiled_window_1b_border"
+			}
+
+			editBoxType = {
+				name = "ai_advisor_input"
+				position = { x = 8 y = 6 }
+				size = { x = 372 y = 22 }
+				font = "hoi_18"
+				text = ""
+				ignore_enter = yes
+			}
+		}
+	}
+}

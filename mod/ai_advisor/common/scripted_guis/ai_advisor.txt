@@ -1,0 +1,47 @@
+scripted_gui = {
+	ai_advisor_toggle_gui = {
+		context_type = player_context
+		window_name = "ai_advisor_toggle_window"
+		ai_enabled = { always = no }
+
+		triggers = {
+			ai_advisor_toggle_visible = {
+				is_ironman = no
+			}
+			ai_advisor_ironman_visible = {
+				is_ironman = yes
+			}
+		}
+
+		effects = {
+			ai_advisor_toggle_click = {
+				if = {
+					limit = {
+						has_country_flag = ai_advisor_open
+					}
+					clr_country_flag = ai_advisor_open
+				}
+				else = {
+					set_country_flag = ai_advisor_open
+				}
+			}
+		}
+	}
+
+	ai_advisor_panel_gui = {
+		context_type = player_context
+		window_name = "ai_advisor_window"
+		ai_enabled = { always = no }
+
+		visible = {
+			has_country_flag = ai_advisor_open
+			is_ironman = no
+		}
+
+		effects = {
+			ai_advisor_close_click = {
+				clr_country_flag = ai_advisor_open
+			}
+		}
+	}
+}
