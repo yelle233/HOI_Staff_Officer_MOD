@@ -16,8 +16,9 @@ PAGES = {
     FOCUS: "<p>Only a single focus can be taken at a time.</p>",
     LAND: RIVER,
     LOGISTICS: "<p>Supply moves along railway lines.</p>",
-    STEAM_SUPPLY: "<p>Have enough trucks and trains for supply.</p><p>Avoid attacking into mountains.</p>",
-    STEAM_RIVER: "<p>Be careful if you are crossing rivers.</p>",
+    STEAM_SUPPLY: "<p>Have enough trucks and trains for supply.</p>",
+    STEAM_RIVER: ("<p>Mountains are bad for pushing (60% penalty) so avoid them unless there’s no alternative, "
+                  "and be careful if you are crossing rivers.</p>"),
     PATCH: "<title>Hearts of Iron IV 1.20.2.1 Patch</title><p>Fixed players being kicked from MP games.</p>",
 }
 
@@ -91,8 +92,8 @@ def test_terrain_is_verified_from_the_fixed_wiki_and_steam_pages():
     library, calls = make(PAGES | {LAND: RIVER + "<p>Attacker in rough terrain suffers a penalty.</p>"})
     refs = library.lookup("terrain", "1.20.2.1")
     assert {r.hint for r in refs} == {"复杂地形会削弱进攻", "经验：尽量避免强攻山地"}
-    assert {r.url for r in refs} == {LAND, STEAM_SUPPLY}
-    assert sorted(calls) == sorted({LAND, STEAM_SUPPLY})
+    assert {r.url for r in refs} == {LAND, STEAM_RIVER}
+    assert sorted(calls) == sorted({LAND, STEAM_RIVER})
 
 
 def test_stale_version_claims_and_dlc_passages_are_rejected():
@@ -201,3 +202,37 @@ def test_fetch_rejects_oversized_or_unfixed_urls_without_connecting(connections)
     assert references._fetch(LAND, 1) is None
     assert references._fetch("https://evil.invalid/x", 1) is None
     assert len(connections.attempts) == 1
+
+
+STEAM_PATCH_META = ('<title>Hearts of Iron IV - HOI IV Patch 1.20.2.1 - Steam News</title>'
+                    '<meta name="Description" content="Fixed a bug where legit clients would get kicked from MP games on accident">')
+
+
+def test_live_steam_patch_is_cited_from_its_description_meta_when_the_title_is_exact():
+    library, _ = make({PATCH: STEAM_PATCH_META})
+    (ref,) = library.lookup("patch", "1.20.2.1")
+    assert ref.hint == "本补丁修正了联机误踢问题" and ref.version == "1.20.2.1"
+
+
+def test_patch_description_needs_the_exact_title_and_is_never_a_wiki_source():
+    mismatched = STEAM_PATCH_META.replace("1.20.2.1", "1.19.0")
+    library, _ = make({PATCH: mismatched})
+    assert library.lookup("patch", "1.20.2.1") == ()
+    meta_only = '<meta name="Description" content="River crossing: penalty for attacker and breakthrough">'
+    library, _ = make({LAND: meta_only, STEAM_RIVER: None})
+    assert library.lookup("battle", "1.20.2.1") == ()
+
+
+def test_client_challenge_pages_are_refused_even_with_matching_text():
+    challenge = ('<title>Client Challenge 1.20.2.1</title>'
+                 '<meta name="Description" content="Fixed a bug where legit clients would get kicked from MP games">')
+    library, _ = make({PATCH: challenge})
+    assert library.lookup("patch", "1.20.2.1") == ()
+
+
+def test_terrain_guide_snippet_from_the_river_guide_is_matched():
+    snippet = ("<p>Mountains are bad for pushing (60% penalty) so avoid them unless there’s no alternative, "
+               "and be careful if you are crossing rivers.</p>")
+    library, _ = make({LAND: None, STEAM_RIVER: snippet})
+    refs = library.lookup("terrain", "1.20.2.1")
+    assert {r.hint for r in refs} == {"经验：尽量避免强攻山地"} and {r.url for r in refs} == {STEAM_RIVER}

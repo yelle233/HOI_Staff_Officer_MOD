@@ -88,9 +88,10 @@ def roi_box(width, height, cx, cy):
 
 
 class Frame:
-    def __init__(self, bgrx, width, height, owner, hwnd, expires, epoch=0):
+    def __init__(self, bgrx, width, height, owner, hwnd, expires, epoch=0, client_height=None):
         self.bgrx, self.width, self.height = bgrx, width, height
         self.owner, self.hwnd, self.expires, self.epoch = owner, hwnd, expires, epoch
+        self.client_height = client_height
 
     def valid(self):
         owner = self.owner
@@ -301,7 +302,16 @@ class Capture:
         x, y, w, h = roi_box(width, height, *cursor)
         stride = width * 4
         region = b"".join(data[(y + j) * stride + x * 4:(y + j) * stride + (x + w) * 4] for j in range(h))
-        return Frame(region, w, h, owner=self, hwnd=hwnd, expires=now + FRAME_TTL, epoch=generation)
+        return Frame(region, w, h, owner=self, hwnd=hwnd, expires=now + FRAME_TTL, epoch=generation,
+                     client_height=height)
+
+    def _input_click(self, hwnd):
+        """Only the default 1x edit box after capture, and only before take: panel (10,-590), field (16,416), box (8,6)."""
+        if not self.frame or not self.frame.client_height:
+            return False
+        point = self.backend.cursor(hwnd)
+        height, self.frame.client_height = self.frame.client_height, None
+        return bool(point and height >= 590 and 34 <= point[0] < 406 and height - 168 <= point[1] < height - 146)
 
     def _step(self):
         now = self.clock()
@@ -315,7 +325,7 @@ class Capture:
             keys = self.backend.keys()
             rising = {key for key, down in keys.items() if down and not self._last.get(key)}
             self._last = dict(keys)
-            if rising & {"esc", "lbutton"}:
+            if "esc" in rising or ("lbutton" in rising and not self._input_click(hwnd)):
                 self._drop()
             if "alt_c" not in rising:
                 return

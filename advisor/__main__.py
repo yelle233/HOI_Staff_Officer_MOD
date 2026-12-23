@@ -1,7 +1,8 @@
+import importlib
 import sys
 from pathlib import Path
 
-HELP = """随军参谋 0.2.0
+HELP = """随军参谋 0.3.0
 
 用法：
   python -m advisor            启动，等待游戏并回答问题（仅 Windows）
@@ -12,6 +13,7 @@ HELP = """随军参谋 0.2.0
 
 ROOT = Path(__file__).resolve().parent.parent
 SETUP_PAGE = Path(__file__).resolve().parent / "setup.html"
+OCR_SCRIPT = Path(__file__).resolve().parent / "ocr.ps1"
 
 
 def _probe_on_path():
@@ -22,18 +24,19 @@ def _probe_on_path():
 
 def check():
     _probe_on_path()
-    from advisor import runtime, settings  # noqa: F401
+    for name in ("advisor.runtime", "advisor.settings", "codec_hoi", "icons", "pipe_client"):
+        importlib.import_module(name)
     from advisor.facts import snapshot
-    import codec_hoi  # noqa: F401
-    import icons  # noqa: F401
-    import pipe_client  # noqa: F401
     if not SETUP_PAGE.is_file():
         print("检查失败：找不到设置页面")
+        return 1
+    if not OCR_SCRIPT.is_file():
+        print("检查失败：找不到 OCR 脚本 ocr.ps1")
         return 1
     if snapshot("GER", "fuel_status={fuel=10 max_fuel=100}").get("fuel_pct") != 10:
         print("检查失败：快照结果不正确")
         return 1
-    print("随军参谋 0.2.0 OK")
+    print("随军参谋 0.3.0 OK")
     return 0
 
 

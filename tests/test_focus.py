@@ -424,3 +424,12 @@ def test_reordered_page_reserves_the_continuation_slot(tmp_path):
     texts = [t for _, t in rows]
     assert texts[0] == "进度变化，路线已重排" and len(rows) <= 4
     assert "输入“继续”查看后续" in texts
+
+
+def test_bare_because_follow_up_keeps_the_current_target(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_z cost=1} focus={id=GER_a cost=1 prerequisite={focus=GER_z}} }",
+          'GER_z:0 "甲"\nGER_a:0 "乙"\n')
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": []}
+    index.navigate("GER_a", f)
+    assert "甲" in str(index.navigate("为啥点不了", f))

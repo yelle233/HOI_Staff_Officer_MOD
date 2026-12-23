@@ -8,12 +8,15 @@ import codec_hoi
 import icons
 import modinstall
 import pipe_client
-from .answer import compact, private_text
+from .answer import MAX_LINES, compact, private_text
+from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach
 from .facts import TAG, snapshot
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
-from .settings import Store
+from .observation import Observation, battle_lines, battle_topic, observe
+from .references import VERSION, Library
+from .settings import Store, read_percent
 from .transport import chat
 
 PLUGIN_VERSION = "0.2.0"
@@ -63,12 +66,35 @@ ICON_MAP.update({
     "research": "GFX_research_icon",
     "war_support": "GFX_war_support_icon",
 })
-_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率)(?:还有|剩下|剩|有|是)?(?:多少|几个|几格)?[？?。！!]*")
+_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|(?:陆军|海军|空军)?经验|建造在用)(?:还有|剩下|剩|有|是)?(?:多少|几个|几格)?[？?。！!]*")
+SOURCE_QUESTION = re.compile(r"(?:这个说法|这条|这个|这些)?(?:的)?(?:出处|来源|依据|从哪(?:里)?来(?:的)?|"
+                             r"资料来源(?:是什么|在哪(?:里)?|哪里)?|这个说法从哪里来的)[？?。 ]*")
+MANUAL_BATTLE = re.compile(r"我方(?:进攻|战斗)修正[：:]\s*(渡河|跨河|地形|补给不足|要塞|天气|城市战|夜战|山地)\s*(-[0-9]{1,3}(?:\.[0-9]{1,2})?)%[？?。 ]*")
+LOOKUP = re.compile(r"查(?:一下)?\s*(?:wiki|攻略|资料|社区|更新日志|版本更新|补丁)|(?:社区|wiki)(?:攻略|怎么说)|"
+                    r"^(?:版本更新|补丁说明|更新日志|联机误踢)[？?。 ]*$", re.I)
+LOOKUP_TOPICS = (("渡河|跨河", "battle"), ("地形|山地", "terrain"), ("补给不足|补给|后勤", "supply"),
+                 ("国策", "focus"), ("更新日志|版本更新|联机误踢|补丁说明|补丁", "patch"))
+FOCUS_VISIBLE = re.compile(r"这个国策|这项国策|这个怎么走|为什么点不了|为啥点不了|灰色国策|这个点不了")
+DEICTIC_FOCUS = re.compile(r"这个国策|这项国策|这个怎么走|灰色国策|这个点不了")
+FOLLOW_ONLY = re.compile(r"为什么点不了|为啥点不了")
+FOCUS_FOLLOW = re.compile(r"为什么|怎么|条件|点不了")
+PAGING = re.compile(r"完整路线|继续")
+AUTO_TOPIC = {"渡河": "battle", "跨河": "battle", "地形": "terrain", "山地": "terrain", "补给不足": "supply"}
+EXTRA = {"渡河": "必须渡河时，先核对工兵支援", "跨河": "必须渡河时，先核对工兵支援",
+         "地形": "先比较相邻省份的地形修正", "山地": "尽量从平缓方向进攻",
+         "补给不足": "先查火车和卡车库存", "要塞": "先比较相邻省份的要塞等级"}
+SEE_ALT_LINES = [(ARMY, "没读清这场战斗的己方修正"), (ARMY, "展开进攻修正，悬停后按 Alt+C"),
+                 (ARMY, "也可照此格式输入实际数值："), (ARMY, "我方进攻修正：渡河 -30%")]
+NO_SOURCES = [(ARMY, "上一条没有可核对的出处")]
 DISCONNECT_PREFIXES = ("pipe unavailable", "cannot set message", "write failed", "read failed")
 
 
 class Disconnected(Exception):
     pass
+
+
+def _citation(ref):
+    return "%s %s · %s" % (ref.label, ref.code, ref.version)
 
 
 def _plain(text):
@@ -158,6 +184,12 @@ class Session:
         self.last_check = None
         self._stat = None
         self._scan = (None, None)
+        self.capture = None
+        self.capture_factory = Capture
+        self.library = Library()
+        self.sources = []
+        self.supported = False
+        self.exe = None
 
     # ------------------------------------------------------------ connect
 
@@ -191,6 +223,10 @@ class Session:
         except OSError:
             self.icons = {}
         self.focus = self._focus_factory(self.game_dir) if self._focus_factory else None
+        self.supported = status.get("supported") is True
+        self.exe = exe
+        self.close_capture()
+        self._reset_visual()
         self.coach.reset()
         self.written = {}
         self.history = []
@@ -249,6 +285,7 @@ class Session:
             local = self._local_campaign()
             if local != self.local:
                 self._refresh(local, None)
+        self._sync_capture(self.local)
         if not self.paused and self.anchor is not None and now - self.anchor >= ALERT_INTERVAL:
             self.anchor = now
             self._check_alerts()
@@ -271,25 +308,49 @@ class Session:
 
     def _handle(self, raw):
         if private_text(raw) or self.coach.contains_key(raw):
+            self._drop_frame()
+            self.sources = []
             self._write(KEY_STATUS, PRIVATE_STATUS)
             return
         question = _plain(raw)
         if not question:
             return
         if question == CLEAR_COMMAND:
+            self._drop_frame()
             self._clear()
             return
         local, player = self._sync()
         self._write(KEY_STATUS, STATUS_THINKING)
-        if question == ALERTS_COMMAND:
-            self._alerts_command(player)
+        if question in (ALERTS_COMMAND, MORE_COMMAND):
+            self._drop_frame()
+            self.sources = []
+            if question == ALERTS_COMMAND:
+                self._alerts_command(player)
+            else:
+                self._more_command()
             return
-        if question == MORE_COMMAND:
-            self._more_command()
+        if SOURCE_QUESTION.fullmatch(question):
+            self._drop_frame()
+            self._push_round(question, compact(self.sources or NO_SOURCES), player)
+            return
+        manual = MANUAL_BATTLE.fullmatch(question)
+        if manual:
+            self._drop_frame()
+            self._reset_focus()
+            lines = self._manual_battle(manual)
+            self.sources = [(ARMY, "依据：玩家描述的战斗修正")] if lines else []
+            self._push_round(question, compact(lines) or compact(SEE_ALT_LINES), player)
             return
         facts = self._read_facts(player)
-        lines = self._answer_lines(raw, question, facts)
+        frame = self._take_frame()
+        try:
+            lines, sources = self._answer(raw, question, facts, frame, local, player)
+        finally:
+            self._drop_frame()
+        if not self.connected:
+            raise Disconnected("game process changed")
         if lines == [PRIVATE_REPLY]:
+            self.sources = []
             self._write(KEY_STATUS, PRIVATE_STATUS)
             return
         self._require_process()
@@ -298,32 +359,209 @@ class Session:
         if after_local != local or after_player != player:
             self._refresh(after_local, after_player)
             return
+        self.sources = sources
         self._accept(player)
         self._push_round(question, lines, player)
 
-    def _answer_lines(self, raw, question, facts):
+    def _answer(self, raw, question, facts, frame, local, player):
+        """Returns (lines, citations). Citations come only from evidence this answer actually used."""
+        if LOOKUP.search(question):
+            self._reset_focus()
+            return self._lookup(question)
+        valid = self._guard(frame, facts, local, player)
+        campaign = lambda: self._same_campaign(local, player)  # noqa: E731
         if self.focus is not None:
             try:
-                lines = self.focus.answer(question, facts)
+                lines, sources = self._focus(question, facts, frame, valid, campaign)
+            except Disconnected:
+                raise
             except Exception:
-                return [(ARMY, FOCUS_UNKNOWN)]
+                return [(ARMY, FOCUS_UNKNOWN)], []
             if lines:
                 self.coach.reset()
-                return compact(lines)
+                return compact(lines), sources
+        topic = battle_topic(question)
+        if topic:
+            lines, sources = self._battle(question, facts, frame, player, valid)
+            if lines:
+                return compact(lines), sources
+            if topic == "specific":
+                return compact(SEE_ALT_LINES), []
         try:
-            local = diagnose(question, facts)
+            local_lines = diagnose(question, facts)
         except Exception:
-            local = []
-        if local and _LOCAL_READING.fullmatch(question):
+            local_lines = []
+        if local_lines and _LOCAL_READING.fullmatch(question):
             self.coach.remember_reading(question, facts)
-            return compact(local)
+            return compact(local_lines), [(ARMY, "依据：本机读取的本国数据")]
         try:
-            lines = self.coach.ask(raw, facts, local)
+            lines = self.coach.ask(raw, facts, local_lines)
         except Exception:
-            return [("", GENERIC_FAILURE)]
+            return [("", GENERIC_FAILURE)], []
         if lines == [PRIVATE_REPLY]:
-            return lines
-        return compact(lines or [])
+            return lines, []
+        return compact(lines or []), []
+
+    def _guard(self, frame, facts, local, player):
+        """One check before any frame-based step: recognised mode, same campaign, supported build, frame last."""
+        def valid():
+            return (frame is not None and local[0] in ("single", "multi") and self.supported
+                    and player is not None and facts.get("tag") == player
+                    and self._same_campaign(local, player) and frame.valid())
+        return valid
+
+    def _same_campaign(self, local, player):
+        self._require_process()
+        return (self.connected and self.local == local == self._local_campaign()
+                and self.player == player == self._read_player())
+
+    def _focus(self, question, facts, frame, valid, campaign):
+        navigate = getattr(self.focus, "navigate", None)
+        resolve = getattr(self.focus, "resolve_title", None) or (lambda text: None)
+        target = getattr(self.focus, "target", None)
+        follow = bool(target) and bool(FOLLOW_ONLY.search(question)) and not DEICTIC_FOCUS.search(question)
+        visible = None
+        if FOCUS_VISIBLE.search(question) and valid():
+            try:
+                visible = observe(frame, question, resolve).focus
+            except Disconnected:
+                raise
+            except Exception:
+                visible = None
+            if visible and not valid():
+                self._reset_focus()
+                return [(ARMY, "画面已变化，请重新悬停国策后再问")], []
+        if visible and DEICTIC_FOCUS.search(question):
+            self._reset_focus()
+        if FOCUS_VISIBLE.search(question) and visible is None and not follow and not getattr(
+                self.focus, "matches", lambda q: False)(question):
+            self._reset_focus()
+            return [(ARMY, "没读到国策名称，请输入国策中文名或编号")], []
+        rows = navigate(question, facts, visible=visible) if navigate else self.focus.answer(question, facts)
+        if not rows:
+            return [], []
+        sources = []
+        if visible:
+            sources.append(("focus", "依据：国策提示框"))
+        if getattr(self.focus, "target", None):
+            sources.append(("focus", "依据：本机国策规则"))
+        refs = ()
+        if (getattr(self.focus, "target", None) and FOCUS_FOLLOW.search(question)
+                and not PAGING.search(question) and len(rows) < MAX_LINES):
+            refs, _ = self._references("focus")
+        if visible and not valid():
+            self._reset_focus()
+            return [(ARMY, "画面已变化，请重新悬停国策后再问")], []
+        if refs and campaign():
+            rows = list(rows) + [("focus", "参考：" + refs[0].hint)]
+            sources.append(("focus", _citation(refs[0])))
+        return rows, sources
+
+    def _battle(self, question, facts, frame, player, valid):
+        if not valid() or facts.get("tag") != player:
+            return [], []
+        store, send = self.coach.store, self.coach.send
+        resolve = getattr(self.focus, "resolve_title", None) or (lambda text: None)
+        try:
+            obs = observe(frame, question, resolve, lambda png: read_percent(store, png, valid, send=send))
+        except Disconnected:
+            raise
+        except Exception:
+            return [], []
+        lines = battle_lines(obs)
+        if not lines or not valid():
+            return [], []
+        sources = [(ARMY, "依据：视觉模型读数，需核对" if obs.via_image else "依据：本场战斗窗口读数")]
+        if (facts.get("critical_supply") or 0) > 0:
+            lines.append(("supply", "全国另有低补给师，非本场判定"))
+            sources.append(("supply", "依据：本国补给摘要"))
+        extra = EXTRA.get(obs.modifier)
+        if extra and not obs.via_image:
+            lines[0] = self.coach.suggest(question, facts, [lines[0], (ARMY, extra)], valid) or lines[0]
+        topic = AUTO_TOPIC.get(obs.modifier)
+        if topic and len(lines) < MAX_LINES:
+            refs, _ = self._references(topic)
+            if refs and valid():
+                lines.append((ARMY, refs[0].hint))
+                sources.append((ARMY, _citation(refs[0])))
+        if not valid():
+            return [], []
+        return lines[:MAX_LINES], sources
+
+    def _manual_battle(self, match):
+        lines = battle_lines(Observation(modifier=match[1], percent=float(match[2])))
+        return [(icon, text.replace("本场", "按你描述", 1)) for icon, text in lines]
+
+    def _lookup(self, question):
+        topic = next((name for pattern, name in LOOKUP_TOPICS if re.search(pattern, question)), None)
+        if topic is None:
+            return compact([(ARMY, "请说明要查的主题，如渡河、补给、地形或补丁")]), []
+        refs, message = self._references(topic)
+        if message:
+            return compact([(ARMY, message)]), []
+        if not refs:
+            return compact([(ARMY, "没有查到可核对的公开资料")]), []
+        lines, sources = [], []
+        for ref in refs[:2]:
+            lines += [(ARMY, _citation(ref)), (ARMY, ref.hint)]
+            sources.append((ARMY, _citation(ref)))
+        return compact(lines)[:MAX_LINES], sources
+
+    def _references(self, topic):
+        """Every public lookup passes here: known mode, supported build, valid player, web switch on."""
+        if self.local[0] not in ("single", "multi") or not self.player:
+            return (), "当前对局模式未识别，暂不联网查询"
+        if not self.supported:
+            return (), "版本未确认，暂不联网查询"
+        if not self._web_enabled():
+            return (), "联网查询未开启，可在设置中开启后再查"
+        try:
+            return tuple(self.library.lookup(topic, VERSION)), ""
+        except Disconnected:
+            raise
+        except Exception:
+            return (), ""
+
+    def _web_enabled(self):
+        try:
+            return self.coach.store.web_enabled()
+        except Exception:
+            return False
+
+    def _take_frame(self):
+        return self.capture.take() if self.capture is not None else None
+
+    def _drop_frame(self):
+        if self.capture is not None:
+            self.capture.reset()
+
+    def _reset_focus(self):
+        reset = getattr(self.focus, "reset", None)
+        if reset:
+            reset()
+
+    def _reset_visual(self):
+        self.sources = []
+        self._drop_frame()
+        self._reset_focus()
+
+    def _sync_capture(self, local):
+        wanted = self.supported and self.connected and local[0] in ("single", "multi")
+        if wanted and self.capture is None:
+            try:
+                self.capture = self.capture_factory(self.pid, self.exe).__enter__()
+            except (OSError, ValueError, RuntimeError, AttributeError):
+                self.capture = None
+        elif not wanted:
+            self.close_capture()
+
+    def close_capture(self):
+        if self.capture is not None:
+            capture, self.capture = self.capture, None
+            capture.__exit__(None, None, None)
+
+    def close(self):
+        self.close_capture()
 
     def _accept(self, player):
         if player is None:
@@ -366,6 +604,7 @@ class Session:
 
     def _refresh(self, local, player):
         self.coach.reset()
+        self._reset_visual()
         self.history = []
         self.more = []
         self.alerts = Alerts()
@@ -381,6 +620,7 @@ class Session:
 
     def _clear(self):
         self.coach.reset()
+        self._reset_visual()
         self.history = []
         self.more = []
         self._write_log()
@@ -558,9 +798,12 @@ def run():
                     time.sleep(STEP_SECONDS)
             except Disconnected:
                 session.connected = False
+                session.close_capture()
                 failures = 0
     except KeyboardInterrupt:
         print("已退出。")
+    finally:
+        session.close()
     return 0
 
 

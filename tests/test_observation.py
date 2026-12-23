@@ -558,3 +558,106 @@ def test_non_allowlisted_marker_or_extra_row_never_sends():
             [win_word("地图", (10, 100, 60, 20))]]
     assert observe(FakeFrame(rows), "这场为什么打不动", RESOLVE, vision) == Observation()
     vision.assert_not_called()
+
+
+class TallBackend(FakeBackend):
+    def __init__(self):
+        super().__init__()
+        self.point = (400, 300)
+
+    def cursor(self, hwnd):
+        return self.point
+
+    def grab(self, hwnd):
+        return bytes([255]) * (800 * 600 * 4), 800, 600
+
+
+def tall_capture():
+    backend = TallBackend()
+    capture = Capture(42, GAME, backend=backend, threaded=False)
+    capture.__enter__()
+    press(capture, backend, "alt_c")
+    return capture, backend
+
+
+def click(capture, backend, point):
+    backend.point = point
+    press(capture, backend, "lbutton")
+
+
+def test_first_click_in_the_default_input_survives_once_then_cancels_after_consumption():
+    capture, backend = tall_capture()
+    click(capture, backend, (60, 440))
+    frame = capture.take()
+    assert frame is not None and frame.valid() and frame.client_height is None
+    click(capture, backend, (60, 440))
+    assert not frame.valid()
+    capture.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("point, survives", [
+    ((33, 440), False), ((34, 440), True), ((405, 440), True), ((406, 440), False),
+    ((100, 431), False), ((100, 432), True), ((100, 453), True), ((100, 454), False),
+    ((400, 20), False),
+])
+def test_only_the_default_edit_box_is_an_input_exception(point, survives):
+    capture, backend = tall_capture()
+    frame = capture.frame
+    click(capture, backend, point)
+    assert frame.valid() is survives
+    capture.__exit__(None, None, None)
+
+
+def test_escape_cancels_even_inside_the_edit_box():
+    capture, backend = tall_capture()
+    frame = capture.frame
+    backend.point = (60, 440)
+    press(capture, backend, "esc")
+    assert not frame.valid()
+    capture.__exit__(None, None, None)
+
+
+def test_unknown_client_height_cancels_the_input_exception():
+    capture, backend = tall_capture()
+    frame = capture.frame
+    frame.client_height = None
+    click(capture, backend, (60, 440))
+    assert not frame.valid()
+    capture.__exit__(None, None, None)
+
+
+def test_frame_records_the_client_height_only_for_the_exception():
+    frame = Frame(bytes(40 * 30 * 4), 40, 30, owner=None, hwnd=1, expires=0, client_height=600)
+    assert frame.client_height == 600
+
+
+def test_a_bill_question_about_this_war_never_triggers_vision():
+    vision = Mock(return_value="-30%")
+    assert observe(token_frame("-3O%"), "这场战争我能换法案吗", RESOLVE, vision) == Observation()
+    vision.assert_not_called()
+
+
+def test_a_token_far_away_horizontally_never_crops_or_sends():
+    vision = Mock(return_value="-30%")
+    frame = token_frame("-3O%", box=(620, 60, 60, 20))
+    assert observe(frame, "这场为什么打不动", RESOLVE, vision) == Observation()
+    assert frame.crops == [] and vision.call_count == 0
+
+
+@pytest.mark.parametrize("rows", [
+    [["我方进攻修正"], ["-30%"], ["渡河"]],
+    [["我方进攻修正"], ["敌军"], ["渡河-30%"]],
+    [["我方进攻修正"], ["渡河"], ["-3:0%"]],
+])
+def test_out_of_order_enemy_or_colon_number_rows_never_claim_a_battle(rows):
+    frame = FakeFrame([[Word(text, (10, 30 * i, 200, 20)) for text in row] for i, row in enumerate(rows)])
+    assert observe(frame, "这场为什么打不动", RESOLVE) == Observation()
+
+
+def test_chat_and_enemy_markers_block_a_local_read():
+    assert observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%", "聊天：你好")), "这场为什么打不动", RESOLVE) == Observation()
+    assert observe(FakeFrame(lines("我方进攻修正", "渡河", "-30%", "敌军进攻")), "这场为什么打不动", RESOLVE) == Observation()
+
+
+def test_the_real_colon_labels_still_read_and_numbers_keep_their_colons():
+    assert observe(FakeFrame(lines("我方进攻修正：", "渡河：-30%")), "这场为什么打不动", RESOLVE).percent == -30.0

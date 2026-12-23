@@ -39,7 +39,7 @@ _TUTORIAL = {
 }
 _FOLLOW = re.compile(r"(?:那|那么|请|再)?(?:具体(?:点哪里|怎么做|怎么点|怎么操作|怎么走|呢)?|怎么做|怎么办|怎么点|"
                      r"然后呢?|继续(?:路线)?|完整路线|路线|前置|互斥|条件|下一步(?:呢|做什么)?|还差(?:什么|多少)?|"
-                     r"为什么(?:点不了)?)[？?。！! ]*")
+                     r"(?:为什么|为啥)(?:点不了)?)[？?。！! ]*")
 _RESTART = re.compile(r"完整|路线")
 _PAGE = 3
 
@@ -398,6 +398,9 @@ class FocusIndex:
 
     def reset(self):
         self._nav = None
+
+    def matches(self, question: str) -> bool:
+        return bool(self._rules.match(question))
 
     def resolve_title(self, text: str) -> str | None:
         hits = [key for key, name in self._rules.names.items() if name == text]

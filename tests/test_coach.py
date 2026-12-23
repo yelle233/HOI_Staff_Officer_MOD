@@ -456,3 +456,39 @@ def test_specific_counts_and_non_numeric_advice_remain_valid(text):
     facts = dict(tag="GER", divisions=17, critical_supply=5, no_supply_days_count=2, supply_min_pct=35, fuel_pct=35)
     coach, send, _ = session(reply(line(text, kind="advice")))
     assert coach.ask("局势", facts, []) == [("supply", text)]
+
+
+SUGGEST_OPTIONS = [("army", "改从不用渡河的方向进攻"), ("army", "必须渡河时先检查工兵支援")]
+
+
+def test_suggest_selects_the_prescribed_row_and_sends_only_plain_strings():
+    coach, send, _ = session("2")
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) == SUGGEST_OPTIONS[1]
+    (payload,) = [call.args[2] for call in send.call_args_list]
+    assert all(isinstance(message["content"], str) for message in payload)
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "http" not in text and "coord" not in text and "box" not in text
+
+
+def test_suggest_never_sends_when_stale_offline_or_too_few_options():
+    coach, send, _ = session("2")
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: False) is None and not send.called
+    coach, send, _ = session("2", profile=None)
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) is None and not send.called
+    coach, send, _ = session("2")
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS[:1], lambda: True) is None and not send.called
+
+
+@pytest.mark.parametrize("answer", ["3", "0", "12", "2 sk-not-for-display", "抱歉，我无法回答这个问题", "", "２"])
+def test_suggest_refuses_invalid_numbers_secrets_and_refusals(answer):
+    coach, _, _ = session(answer)
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) is None
+
+
+def test_suggest_returns_none_when_settings_change_or_become_unreadable():
+    coach, send, store = session("2")
+    store.load.side_effect = [PROFILE, OSError("settings unreadable")]
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) is None and not send.called
+    coach, send, store = session("2")
+    store.load.side_effect = [PROFILE, replace(PROFILE, model="changed")]
+    assert coach.suggest(ASK, FACTS, SUGGEST_OPTIONS, lambda: True) is None and not send.called

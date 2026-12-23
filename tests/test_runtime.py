@@ -18,6 +18,9 @@ from advisor import runtime  # noqa: E402
 from advisor.coach import Coach  # noqa: E402
 from advisor.focus import FocusIndex  # noqa: E402
 from advisor.settings import Store  # noqa: E402
+from advisor.capture import _png  # noqa: E402
+from advisor.observation import Word  # noqa: E402
+from advisor.references import Library  # noqa: E402
 from advisor.transport import ModelError  # noqa: E402
 
 KEY = "AI_ADVISOR_ENCODING"
@@ -1036,7 +1039,7 @@ def test_help_is_portable_and_exits_zero():
 def test_check_imports_runtime_and_settings_without_game():
     result = run_module("--check")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "随军参谋 0.2.0 OK" in result.stdout
+    assert "随军参谋 0.3.0 OK" in result.stdout
 
 
 def test_check_fails_when_setup_page_is_missing(monkeypatch, capsys, tmp_path):
@@ -1088,3 +1091,514 @@ def test_fuel_question_sends_only_fuel_from_a_populated_country(tmp_path):
                model=model_reply(("fuel", "advice", "先暂停非必要演习")), polls=["燃料用得太快该怎么办"])
     ctx.session.step()
     assert json.loads(ctx.sent[0][-1]["content"])["本国摘要"] == {"tag": "GER", "fuel_pct": 10}
+
+
+# ---------------------------------------------------------------- task 4 integration
+
+
+class FakeFrame:
+    def __init__(self, rows, valid=True):
+        self.rows, self._valid, self.hwnd, self.expires = rows, valid, 1, 0
+
+    def valid(self):
+        return self._valid
+
+    def read(self):
+        return self.rows if self._valid else []
+
+    def crop(self, box):
+        return b"\x89PNG-fake"
+
+
+class FakeCapture:
+    def __init__(self, frames=()):
+        self.frames = list(frames)
+        self.takes = self.resets = self.entered = self.exited = 0
+
+    def __enter__(self):
+        self.entered += 1
+        return self
+
+    def __exit__(self, *exc):
+        self.exited += 1
+
+    def take(self):
+        self.takes += 1
+        return self.frames.pop(0) if self.frames else None
+
+    def reset(self):
+        self.resets += 1
+
+
+def has_image(messages):
+    return any(isinstance(message["content"], list) for message in messages)
+
+
+def battle_rows(modifier, percent):
+    return [[Word("我方进攻修正", (10, 0, 200, 20))], [Word(modifier, (10, 30, 200, 20))],
+            [Word(percent, (10, 60, 60, 20))]]
+
+
+class VisionFrame(FakeFrame):
+    def __init__(self, rows, valid=True, on_crop=None, on_read=None):
+        super().__init__(rows, valid)
+        self.on_crop, self.on_read = on_crop, on_read
+
+    def read(self):
+        if self.on_read:
+            self.on_read()
+        return super().read()
+
+    def crop(self, box):
+        if self.on_crop:
+            self.on_crop()
+        return _png(bytes([0, 0, 0, 255] * (20 * 10)), 20, 10, mono=True)
+
+
+LOOPBACK = "http://127.0.0.1:9/v1"
+
+
+def vision_settings(enabled=True, web=False):
+    data = {"endpoint": LOOPBACK, "model": "main", "web": web}
+    if enabled:
+        data["vision"] = {"endpoint": LOOPBACK, "model": "vl"}
+    return json.dumps(data)
+
+
+def visible_ctx(tmp_path, *, settings=None, frame=None, log=SINGLE, countries=None):
+    ctx = make(tmp_path, settings_text=settings or vision_settings(), model="-30%",
+               countries=countries or {"GER": "command_power=9"}, log=log)
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([frame] if frame else [])
+    return ctx
+
+
+def vision_calls(ctx):
+    return [call for call in ctx.sent if has_image(call)]
+
+
+def test_consented_ambiguous_token_sends_exactly_one_crop(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=VisionFrame(battle_rows("渡河", "-3O%")))
+    ask(ctx, "这场为什么打不动")
+    assert len(vision_calls(ctx)) == 1 and "请核对" in ctx.client.last_log()
+
+
+def test_disabled_vision_sends_no_crop_and_no_battle(tmp_path):
+    ctx = visible_ctx(tmp_path, settings=vision_settings(enabled=False), frame=VisionFrame(battle_rows("渡河", "-3O%")))
+    ask(ctx, "这场为什么打不动")
+    assert not ctx.sent and "Alt+C" in ctx.client.last_log()
+
+
+def test_revoking_consent_during_the_crop_sends_nothing(tmp_path):
+    path = tmp_path / "settings.json"
+
+    def revoke():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("vision")
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    ctx = visible_ctx(tmp_path, frame=VisionFrame(battle_rows("渡河", "-3O%"), on_crop=revoke))
+    ask(ctx, "这场为什么打不动")
+    assert not vision_calls(ctx) and "本场" not in ctx.client.last_log()
+
+
+def test_player_change_during_the_read_sends_nothing(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=None)
+    ctx.session.capture = FakeCapture([VisionFrame(battle_rows("渡河", "-3O%"),
+                                                   on_read=lambda: ctx.state.update(player="FRA"))])
+    ask(ctx, "这场为什么打不动")
+    assert not vision_calls(ctx) and "本场" not in ctx.client.last_log()
+
+
+def test_missing_mode_or_player_takes_no_frame(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=VisionFrame(battle_rows("渡河", "-3O%")), log="")
+    ask(ctx, "这场为什么打不动")
+    assert ctx.session.capture is None and not ctx.sent
+    ctx = visible_ctx(tmp_path / "no-tag", countries={"GER": ""}, frame=VisionFrame(battle_rows("渡河", "-3O%")))
+    ask(ctx, "这场为什么打不动")
+    assert not vision_calls(ctx) and "Alt+C" in ctx.client.last_log()
+
+
+def test_construction_usage_is_a_local_reading(tmp_path):
+    ctx = make(tmp_path, profile=True, polls=["建造在用多少"],
+               countries={"GER": "production={ general_lines={ building={ active_factories=3 } } }"})
+    ctx.session.step()
+    assert "建造在用3" in ctx.client.last_log() and not ctx.sent
+
+
+def write_focus_rules(game):
+    focuses, chinese = game / "common/national_focus", game / "localisation/simp_chinese"
+    focuses.mkdir(parents=True, exist_ok=True)
+    chinese.mkdir(parents=True, exist_ok=True)
+    (focuses / "test.txt").write_text("focus_tree = { focus = { id = GER_a cost = 1 } "
+                                      "focus = { id = GER_b cost = 1 prerequisite = { focus = GER_a } } }",
+                                      encoding="utf-8-sig")
+    (chinese / "test.yml").write_text('l_simp_chinese:\n GER_a:0 "甲国策"\n GER_b:0 "乙国策"\n', encoding="utf-8-sig")
+
+
+def test_visible_focus_uses_the_real_index_and_only_the_newest_answer_is_shown(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "focus={ progress=0 }"})
+    write_focus_rules(ctx.game)
+    ctx.session.focus = FocusIndex(ctx.game)
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([VisionFrame([[Word("乙国策", (10, 0, 100, 20))],
+                                                    [Word("前置国策", (10, 30, 100, 20))]])])
+    ask(ctx, "这个国策为什么点不了")
+    assert "甲国策" in " ".join(ctx.session.history[0][1]) and not ctx.sent
+    ask(ctx, "完整路线")
+    assert "乙国策" in " ".join(ctx.session.history[0][1])
+    ctx.countries["GER"] = "focus={ completed=GER_a progress=0 }"
+    ask(ctx, "继续")
+    newest = " ".join(ctx.session.history[0][1])
+    assert "进度变化" in newest and "乙国策" in newest and "甲国策" not in newest and not ctx.sent
+
+
+def test_focus_with_no_name_gives_the_actionable_step(tmp_path):
+    ctx = make(tmp_path, profile=True, polls=["这个国策为什么点不了"])
+    ctx.session.focus = FakeFocus()
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([])
+    ctx.session.step()
+    assert "输入国策中文名或编号" in ctx.client.last_log() and not ctx.sent
+
+
+def test_unsupported_build_never_fetches_references(tmp_path):
+    fetched = []
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True))
+    ctx.session.library = Library(fetch=lambda url, timeout: fetched.append(url))
+    ask(ctx, "查攻略 渡河")
+    assert not fetched and "版本未确认" in ctx.client.last_log() and not ctx.sent
+
+
+def battle_frame(modifier, percent, valid=True):
+    return FakeFrame(battle_rows(modifier, percent), valid)
+
+
+def test_source_request_never_calls_provider(tmp_path):
+    ctx = make(tmp_path, profile=True, polls=["现在指挥点有多少？", "出处"],
+               countries={"GER": "command_power=9"})
+    ctx.session.step()
+    ctx.session.step()
+    assert not ctx.sent and "本国" in ctx.client.last_log()
+
+
+def test_source_words_only_match_the_whole_question(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "command_power=9"})
+    ask(ctx, "现在指挥点有多少？")
+    ask(ctx, "补给来源怎么查")
+    assert "上一条没有可核对的出处" not in ctx.client.last_log()
+
+
+def test_sources_are_cleared_by_clear_and_campaign_change(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "command_power=9"})
+    ask(ctx, "现在指挥点有多少？")
+    ask(ctx, "清空对话")
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log() and not ctx.sent
+    ask(ctx, "现在指挥点有多少？")
+    ctx.state["player"] = "FRA"
+    ctx.countries["FRA"] = "command_power=3"
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log()
+
+
+def test_experience_and_construction_readings_stay_local(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "experience_status={army_experience=9.999}"})
+    ask(ctx, "陆军经验多少")
+    assert "9.999" in ctx.client.last_log() and not ctx.sent
+
+
+def test_manual_battle_report_is_local_and_cites_the_player(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ask(ctx, "我方进攻修正：渡河 -30%")
+    text = ctx.client.last_log()
+    assert "按你描述" in text and "渡河" in text and "-30%" in text and not ctx.sent
+    ask(ctx, "出处")
+    assert "玩家描述" in ctx.client.last_log() and not ctx.sent
+
+
+def test_visible_battle_reading_uses_one_frame_and_never_uploads(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    ask(ctx, "这场为什么打不动")
+    assert ctx.session.capture.takes == 1 and not any(has_image(call) for call in ctx.sent)
+    assert "渡河" in ctx.client.last_log() and "本场" in ctx.client.last_log()
+
+
+def test_identical_national_summaries_give_different_answers_per_battle(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "manpower=500"})
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%"), battle_frame("地形", "-15%")])
+    ask(ctx, "这场为什么打不动")
+    first = ctx.client.last_log()
+    ask(ctx, "这场为什么打不动")
+    second = ctx.client.last_log()
+    assert "本场渡河修正-30%" in first and not any(has_image(call) for call in ctx.sent)
+    assert "本场地形修正-15%" in second and second.index("本场地形") < second.index("本场渡河")
+
+
+@pytest.mark.parametrize("capture", [None, FakeCapture([]), FakeCapture([battle_frame("渡河", "-30%", valid=False)])])
+def test_specific_battle_without_evidence_gives_the_concrete_next_step(tmp_path, capture):
+    ctx = make(tmp_path, profile=True)
+    ctx.session.capture = capture
+    ask(ctx, "这场为什么打不动")
+    text = ctx.client.last_log()
+    assert "Alt+C" in text and "进攻修正" in text and not ctx.sent
+
+
+def test_stale_frame_never_publishes_a_battle_reading(tmp_path):
+    ctx = make(tmp_path, profile=True)
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%", valid=False)])
+    ask(ctx, "这场为什么打不动")
+    assert "本场" not in ctx.client.last_log() and "Alt+C" in ctx.client.last_log() and not ctx.sent
+
+
+def test_reference_lookup_needs_the_web_switch_and_fixed_sources(tmp_path):
+    pages = {"https://hoi4.paradoxwikis.com/Land_battle":
+             "<h1>Land battle</h1><p>River crossing: penalty for attacker and breakthrough.</p>"}
+    fetched = []
+
+    def fetch(url, timeout):
+        fetched.append(url)
+        return pages.get(url)
+
+    off = make(tmp_path / "off", profile=True)
+    off.session.supported = True
+    off.session.library = Library(fetch=fetch)
+    ask(off, "查攻略 渡河")
+    assert "联网查询未开启" in off.client.last_log() and not fetched and not off.sent
+
+    settings = json.dumps({"endpoint": "http://127.0.0.1:9/v1", "model": "m", "web": True})
+    on = make(tmp_path / "on", settings_text=settings)
+    on.session.supported = True
+    on.session.library = Library(fetch=fetch)
+    ask(on, "查攻略 渡河")
+    text = on.client.last_log()
+    assert "Wiki陆战" in text and "wiki-land" in text and "渡河会削弱进攻和突破" in text
+    assert set(fetched) == {"https://hoi4.paradoxwikis.com/Land_battle",
+                            "https://steamcommunity.com/sharedfiles/filedetails/?id=1247063630&l=english"}
+    assert not on.sent
+
+
+def test_capture_opens_only_for_a_supported_build_in_a_known_mode(tmp_path):
+    ctx = make(tmp_path)
+    opened = []
+
+    def factory(pid, exe):
+        opened.append((pid, exe))
+        return FakeCapture()
+
+    ctx.session.capture_factory = factory
+    ctx.session.step()
+    assert opened == []
+    game = ctx.game
+    assert ctx.session.connect(status_for(game, supported=True)) is True
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert opened == [(42, str(game / "hoi4.exe"))] and ctx.session.capture.entered == 1
+    ctx.log_path.write_text("", encoding="utf-8")
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert ctx.session.capture is None
+    ctx.log_path.write_text(SINGLE, encoding="utf-8")
+    ctx.session.connect(status_for(game, supported=True))
+    ctx.clock.t += 2
+    ctx.session.step()
+    ctx.session.close()
+    assert ctx.session.capture is None and len(opened) == 2
+
+
+def test_reference_lookup_stays_off_while_the_mode_is_unknown(tmp_path):
+    fetched = []
+    settings = json.dumps({"endpoint": "http://127.0.0.1:9/v1", "model": "m", "web": True})
+    ctx = make(tmp_path, settings_text=settings, polls=["查攻略 渡河"])
+    ctx.session.library = Library(fetch=lambda url, timeout: fetched.append(url))
+    ctx.log_path.write_text("", encoding="utf-8")
+    ask(ctx, "查攻略 渡河")
+    assert not fetched and not ctx.sent
+    assert "未识别" in ctx.client.last_log()
+
+
+def test_ordinary_mechanism_question_reaches_the_coach_with_web_off(tmp_path):
+    ctx = make(tmp_path, profile=True, model=model_reply(("supply", "advice", "先检查补给线")))
+    ask(ctx, "补给机制怎么理解")
+    assert ctx.sent and "联网查询未开启" not in ctx.client.last_log()
+
+
+def test_private_text_or_reminders_never_read_the_frame_or_the_web(tmp_path):
+    fetched = []
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True))
+    ctx.session.supported = True
+    ctx.session.library = Library(fetch=lambda url, timeout: fetched.append(url))
+    ask(ctx, "我方进攻修正：渡河 -30%")
+    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    ask(ctx, "查攻略 C:\\Users\\me\\secret.txt")
+    assert ctx.session.capture.takes == 0 and not fetched
+    assert PRIVATE_STATUS in ctx.client.log_values("AI_ADVISOR_STATUS")[-1]
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log()
+    ask(ctx, "紧急提示")
+    assert ctx.session.capture.takes == 0 and not fetched
+
+
+def test_player_change_during_a_web_lookup_publishes_nothing_stale(tmp_path):
+    land = "<h1>Land battle</h1><p>River crossing: penalty for attacker and breakthrough.</p>"
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True))
+    ctx.session.supported = True
+
+    def fetch(url, timeout):
+        ctx.state["player"] = "FRA"
+        return land if url.endswith("Land_battle") else None
+
+    ctx.session.library = Library(fetch=fetch)
+    ask(ctx, "查攻略 渡河")
+    assert "渡河会削弱进攻和突破" not in ctx.client.last_log()
+
+
+def test_named_focus_adds_a_fixed_reference_and_cites_only_what_it_displayed(tmp_path):
+    focus_page = "<h1>National focus</h1><p>Only a single focus can be taken at a time.</p>"
+    fetched = []
+
+    def fetch(url, timeout):
+        fetched.append(url)
+        return focus_page if url.endswith("National_focus") else None
+
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True),
+               countries={"GER": "focus={ progress=0 }"})
+    write_focus_rules(ctx.game)
+    ctx.session.focus = FocusIndex(ctx.game)
+    ctx.session.supported = True
+    ctx.session.library = Library(fetch=fetch)
+    ask(ctx, "乙国策怎么走")
+    text = ctx.client.last_log()
+    assert "甲国策" in text and "参考" in text and "同一时间只能进行一项国策" in text and not ctx.sent
+    ask(ctx, "出处")
+    assert "wiki-focus" in ctx.client.last_log()
+    count = len(fetched)
+    ask(ctx, "乙国策怎么走")
+    assert len(fetched) == count
+
+
+def test_visible_battle_auto_reference_cites_only_the_displayed_source(tmp_path):
+    pages = {
+        "https://hoi4.paradoxwikis.com/Land_battle":
+            "<h1>Land battle</h1><p>River crossing: penalty for attacker and breakthrough.</p>",
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=1247063630&l=english":
+            "<p>Be careful if you are crossing rivers.</p>",
+    }
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True), model="2",
+               countries={"GER": "command_power=9"})
+    ctx.session.supported = True
+    ctx.session.library = Library(fetch=lambda url, timeout: pages.get(url))
+    ctx.session.capture = FakeCapture([battle_frame("渡河", "-30%")])
+    ask(ctx, "这场为什么打不动")
+    lines = ctx.session.history[0][1]
+    assert "工兵支援" in lines[0] and "本场渡河修正-30%" in lines[1]
+    assert "渡河会削弱进攻和突破" in lines[2]
+    assert not any(has_image(call) for call in ctx.sent)
+    ask(ctx, "出处")
+    assert "wiki-land" in ctx.client.last_log() and "steam-river" not in ctx.client.last_log()
+    ask(ctx, "随便问个问题")
+    ask(ctx, "出处")
+    assert "上一条没有可核对的出处" in ctx.client.last_log()
+
+
+def test_capture_factory_failures_never_break_the_dialogue(tmp_path):
+    ctx = make(tmp_path, profile=True)
+
+    def broken(pid, exe):
+        raise AttributeError("missing Win32 symbol")
+
+    ctx.session.capture_factory = broken
+    ctx.session.supported = True
+    ctx.clock.t += 2
+    ctx.session.step()
+    assert ctx.session.capture is None and ctx.session.connected
+
+
+def test_stale_frame_after_a_slow_reference_drops_the_route_and_target(tmp_path):
+    focus_page = "<h1>National focus</h1><p>Only a single focus can be taken at a time.</p>"
+    frame = VisionFrame([[Word("乙国策", (10, 0, 100, 20))], [Word("前置国策", (10, 30, 100, 20))]])
+
+    def fetch(url, timeout):
+        frame._valid = False
+        return focus_page if url.endswith("National_focus") else None
+
+    ctx = make(tmp_path, settings_text=vision_settings(enabled=False, web=True),
+               countries={"GER": "focus={ progress=0 }"})
+    write_focus_rules(ctx.game)
+    ctx.session.focus = FocusIndex(ctx.game)
+    ctx.session.supported = True
+    ctx.session.capture = FakeCapture([frame])
+    ctx.session.library = Library(fetch=fetch)
+    ask(ctx, "这个国策为什么点不了")
+    text = ctx.client.last_log()
+    assert "画面已变化" in text and "甲国策" not in text and "参考" not in text
+    assert ctx.session.focus.target is None
+
+
+def test_vision_battle_cites_the_model_reading_and_the_national_supply_summary(tmp_path):
+    ctx = visible_ctx(tmp_path, frame=VisionFrame(battle_rows("渡河", "-3O%")),
+                      countries={"GER": "units={ division={ army_current_supply_ratio=0.1 max_supply=1 } }"})
+    ask(ctx, "这场为什么打不动")
+    ask(ctx, "出处")
+    text = ctx.client.last_log()
+    assert "视觉模型读数" in text and "本国补给摘要" in text and "本场战斗窗口读数" not in text
+
+
+def test_bare_follow_up_without_a_frame_keeps_the_named_goal(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": "focus={ progress=0 }"})
+    write_focus_rules(ctx.game)
+    ctx.session.focus = FocusIndex(ctx.game)
+    ask(ctx, "乙国策怎么走")
+    ask(ctx, "为什么点不了")
+    text = ctx.client.last_log()
+    assert "甲国策" in text and "请输入国策中文名" not in text and "没读到国策名称" not in text
+    assert not ctx.sent
+
+
+def focus_ctx(tmp_path, **kwargs):
+    ctx = make(tmp_path, profile=True, countries={"GER": "focus={ progress=0 }"}, **kwargs)
+    write_focus_rules(ctx.game)
+    ctx.session.focus = FocusIndex(ctx.game)
+    return ctx
+
+
+def test_manual_battle_report_drops_the_named_goal(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ask(ctx, "乙国策怎么走")
+    assert ctx.session.focus.target == "GER_b"
+    ask(ctx, "我方进攻修正：渡河 -30%")
+    assert ctx.session.focus.target is None
+
+
+def test_lookup_drops_the_named_goal_even_when_the_web_is_off(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ctx.session.supported = True
+    ask(ctx, "乙国策怎么走")
+    ask(ctx, "查攻略 渡河")
+    assert ctx.session.focus.target is None and "联网查询未开启" in ctx.client.last_log()
+
+
+def test_unresolved_deictic_focus_drops_the_goal_and_asks_for_a_name(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ask(ctx, "乙国策怎么走")
+    ask(ctx, "这个国策为什么点不了")
+    assert ctx.session.focus.target is None and "输入国策中文名或编号" in ctx.client.last_log()
+
+
+def test_sources_question_alone_keeps_the_named_goal(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ask(ctx, "乙国策怎么走")
+    ask(ctx, "出处")
+    assert ctx.session.focus.target == "GER_b"
+
+
+def test_bare_because_follow_up_answers_from_the_current_target(tmp_path):
+    ctx = focus_ctx(tmp_path)
+    ask(ctx, "乙国策怎么走")
+    ask(ctx, "为啥点不了")
+    newest = " ".join(ctx.session.history[0][1])
+    assert "甲国策" in newest and not ctx.sent

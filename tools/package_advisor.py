@@ -14,13 +14,14 @@ else:  # python3 tools/package_advisor.py
 
 ROOT = pp.ROOT
 DEFAULT_DLL = pp.DEFAULT_DLL
-DEFAULT_OUT = ROOT / "dist" / "hoi4-staff-officer-0.2.0.zip"
+DEFAULT_OUT = ROOT / "dist" / "hoi4-staff-officer-0.3.0.zip"
 SOURCES = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",
     "advisor/__init__.py", "advisor/__main__.py", "advisor/setup.html",
     "advisor/settings.py", "advisor/transport.py", "advisor/focus.py",
     "advisor/guide.py", "advisor/coach.py", "advisor/answer.py",
-    "advisor/facts.py", "advisor/runtime.py", "advisor/copilot/__init__.py",
+    "advisor/facts.py", "advisor/runtime.py", "advisor/capture.py", "advisor/observation.py",
+    "advisor/references.py", "advisor/ocr.ps1", "advisor/copilot/__init__.py",
     "advisor/copilot/clausewitz.py", "advisor/copilot/errors.py",
     "probe/pipe_client.py", "probe/modinstall.py", "probe/icons.py", "probe/codec_hoi.py",
 )

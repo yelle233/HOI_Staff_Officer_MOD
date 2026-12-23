@@ -1,5 +1,6 @@
 """A campaign-scoped conversation. No game I/O, persistence or provider logging."""
 
+import json
 import re
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -23,6 +24,9 @@ _REFUSAL = re.compile(
     r"(?:无法|不能|没法|不便|不可以|拒绝).{0,12}(?:回答|帮助|协助|提供|满足|回应|讨论|解答|请求)",
     re.I,
 )
+
+
+SUGGEST_SYSTEM = "仅输出最合适的建议编号，从1开始。全国数据不能证明本场原因。"
 
 
 def _diagnostic(local_lines, message):
@@ -56,6 +60,38 @@ class Coach:
         except Exception:
             return False
         return bool(key and (key in raw or key in clean(raw)))
+
+    def suggest(self, question, facts, options, valid):
+        """Pick one curated local row. Any doubt returns None and the caller keeps its own first row."""
+        if not 2 <= len(options) <= 9 or private_text(question):
+            return None
+        try:
+            profile = self.store.load()
+            if profile is None:
+                return None
+            key = self.store.key(profile)
+            if key and (key in question or key in clean(question)):
+                return None
+            if not key and not loopback(urlsplit(normalize(profile).endpoint).hostname):
+                return None
+            payload = [{"role": "system", "content": SUGGEST_SYSTEM},
+                       {"role": "user", "content": json.dumps({
+                           "问题": clean(question), "本国背景": brief(question, facts),
+                           "可选建议": [text for _, text in options]}, ensure_ascii=False)}]
+        except Exception:
+            return None
+        if not valid():
+            return None
+        try:
+            if self.store.load() != profile:
+                return None
+            choice = self.send(profile, key, payload)
+        except Exception:
+            return None
+        choice = choice.strip() if isinstance(choice, str) else ""
+        if len(choice) == 1 and choice in "123456789"[:len(options)]:
+            return options[int(choice) - 1]
+        return None
 
     def _topic(self, question):
         if _FOLLOW_UP.fullmatch(question):

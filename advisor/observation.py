@@ -16,13 +16,14 @@ ACTIONS = {
     "山地": "山地受罚：换用山地部队再进攻",
 }
 FRIENDLY = frozenset({"我方进攻修正", "我方部队", "己方进攻", "我方攻击", "我军进攻", "我方战斗修正"})
-OPPOSING = "敌方"
+OPPOSING = re.compile(r"敌方|敌军|对方|对手|enemy", re.I)
 ANCHORS = ("前置国策", "需要满足", "完成时间", "国策条件", "需要以下", "互斥")
-SPECIFIC = re.compile(r"这里为什么打不动|这场|当前战斗|进攻修正|这个战斗|(?:this|current) battle", re.I)
+SPECIFIC = re.compile(r"这里为什么打不动|这场(?:战斗|进攻|战役|仗|防守|攻势|.{0,8}(?:打不动|打不过|怎么打|攻不下|打不赢|推不动|输了))|"
+                      r"当前战斗|进攻修正|这个战斗|(?:this|current) battle", re.I)
 GENERIC = re.compile(r"打不动")
 PERCENT = re.compile(r"-\d{1,3}(?:\.\d{1,2})?%")
 AMBIGUOUS = re.compile(r"-[0-9OoIl]{1,3}(?:\.[0-9OoIl]{1,2})?%")
-PRIVATE = re.compile(r"密码|密钥|私聊|私信|http|www|@|token", re.I)
+PRIVATE = re.compile(r"密码|密钥|私聊|私信|http|www|@|token|聊天|password|whisper|secret", re.I)
 CROP_W, CROP_H, CROP_ASPECT = (8, 128), (6, 48), 8
 _GLYPHS = str.maketrans("OoIl", "0011")
 
@@ -42,8 +43,8 @@ class Observation:
 
 
 def clean(text):
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
-    return text.replace("\u2212", "-").replace(":", "")
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).replace("\u2212", "-")
+    return re.sub(r"(?<=[\u4e00-\u9fff]):(?=-|$)", "", text)
 
 
 def crop_fits(w, h):
@@ -94,7 +95,7 @@ def _local(rows):
             if (w >= 2 * h and h * 4 <= nh and 0 <= nx - x - w <= nh // 2 and ny <= y <= ny + nh
                     and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,2})?%", suffix)):
                 texts[i] = "".join(clean(t.text) for t in row[:j]) + "-" + suffix
-    if any(PRIVATE.search(text) or OPPOSING in text for text in texts):
+    if any(PRIVATE.search(text) or OPPOSING.search(text) for text in texts):
         return None
     friendly = [i for i, text in enumerate(texts) if text in FRIENDLY]
     mentions = [(i, name) for i, text in enumerate(texts) for name in ACTIONS if name in text]
@@ -102,7 +103,7 @@ def _local(rows):
     if len(friendly) != 1 or len(mentions) != 1 or len(percents) != 1:
         return None
     marker, (mod_row, modifier), pct_row = friendly[0], mentions[0], percents[0]
-    if not all(marker <= row <= marker + 2 for row in (mod_row, pct_row)):
+    if mod_row != marker + 1 or pct_row not in (mod_row, mod_row + 1):
         return None
     if mod_row == pct_row:
         if not texts[mod_row].startswith(modifier):
@@ -142,6 +143,12 @@ def _touch(a, b):
     return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
+def _bounds(row):
+    x = min(word.box[0] for word in row)
+    y = min(word.box[1] for word in row)
+    return x, y, max(word.box[0] + word.box[2] for word in row) - x, max(word.box[1] + word.box[3] for word in row) - y
+
+
 def _stack(a, b):
     gap = max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3])
     return gap <= 2 * max(a[3], b[3])
@@ -155,7 +162,7 @@ def _across(a, b):
 def _cloud(frame, rows, vision):
     """Exact block: marker, label and one ambiguous token, split by OCR into words, with no other text."""
     words = [word for row in rows for word in row]
-    if len(rows) not in (2, 3) or len(words) < 3:
+    if len(rows) not in (2, 3) or len(words) < 3 or any(not row for row in rows):
         return None
     token_word = words[-1]
     token = clean(token_word.text)
@@ -180,7 +187,8 @@ def _cloud(frame, rows, vision):
     for row in rows:
         if not all(_across(a.box, b.box) for a, b in zip(row, row[1:])):
             return None
-    if not all(_stack(rows[r][-1].box, rows[r + 1][0].box) for r in range(len(rows) - 1)):
+    boxes = [_bounds(row) for row in rows]
+    if not all(a[1] < b[1] and _stack(a, b) and _across(a, b) for a, b in zip(boxes, boxes[1:])):
         return None
     modifier = "".join(clean(w.text) for w in label_words)
     png = frame.crop(token_word.box)

@@ -17,7 +17,7 @@ MAX_HEADING = 300
 MAX_PARAGRAPHS = 2000
 BLOCK = frozenset({"p", "div", "li", "br", "tr", "ul", "ol", "table", "section", "article", "h1", "h2", "h3", "h4",
                    "title"})
-CHALLENGE = "just a moment"
+CHALLENGES = ("just a moment", "client challenge")
 VERSION_CLAIM = re.compile(r"(?<![\d.])\d+\.\d+(?:\.\d+){0,2}(?![\d.])")
 SOURCES = {
     "wiki-focus": ("Wiki国策", "https://hoi4.paradoxwikis.com/National_focus"),
@@ -33,7 +33,7 @@ RULES = {
     "battle": (("wiki-land", ("river crossing", "penalty", "attacker", "breakthrough"), "渡河会削弱进攻和突破"),
                ("steam-river", ("careful if you are crossing rivers",), "经验：优先尝试不渡河的方向")),
     "terrain": (("wiki-land", ("terrain", "attacker", "rough terrain"), "复杂地形会削弱进攻"),
-                ("steam-supply", ("avoid attacking into mountains",), "经验：尽量避免强攻山地")),
+                ("steam-river", ("mountains are bad for pushing", "avoid them"), "经验：尽量避免强攻山地")),
     "supply": (("wiki-logistics", ("supply", "railway"), "补给：先核对铁路与补给连通"),
                ("steam-supply", ("have enough trucks and trains",), "经验：检查卡车和火车储备")),
     "patch": (("patch", ("kicked from mp games",), "本补丁修正了联机误踢问题"),),
@@ -54,6 +54,7 @@ class Reference:
 class _Doc:
     heading: str
     paragraphs: tuple
+    description: str = ""
 
 
 class _Parser(HTMLParser):
@@ -63,6 +64,7 @@ class _Parser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.buf, self.paragraphs, self.heading = [], [], []
         self.skip, self.in_heading, self.h1_seen = 0, False, False
+        self.description = ""
 
     def _flush(self):
         text = " ".join("".join(self.buf).split()).lower()
@@ -71,6 +73,11 @@ class _Parser(HTMLParser):
             self.paragraphs.append(text)
 
     def handle_starttag(self, tag, attrs):
+        if tag == "meta" and not self.skip:
+            fields = dict(attrs)
+            if (fields.get("name") or "").lower() == "description" and not self.description:
+                self.description = " ".join((fields.get("content") or "")[:4096].split()).lower()
+            return
         if tag in ("script", "style"):
             self.skip += 1
             return
@@ -92,9 +99,10 @@ class _Parser(HTMLParser):
     def handle_data(self, data):
         if self.skip:
             return
-        self.buf.append(data)
         if self.in_heading:
             self.heading.append(data)
+        else:
+            self.buf.append(data)
 
 
 def _parse(raw):
@@ -106,9 +114,10 @@ def _parse(raw):
         return None
     parser._flush()
     heading = " ".join("".join(parser.heading).split()).lower()[:MAX_HEADING]
-    if any(CHALLENGE in text for text in (heading, *parser.paragraphs)):
+    texts = (heading, parser.description, *parser.paragraphs)
+    if any(marker in text for text in texts for marker in CHALLENGES):
         return None
-    return _Doc(heading, tuple(parser.paragraphs))
+    return _Doc(heading, tuple(parser.paragraphs), parser.description)
 
 
 def _heading_ok(heading, source, version):
@@ -192,8 +201,9 @@ class Library:
             doc = pages.get(source)
             if doc is None or not _heading_ok(doc.heading, source, version):
                 continue
+            passages = doc.paragraphs + ((doc.description,) if source == "patch" else ())
             if any(all(p in paragraph for p in phrases) and _usable(paragraph, version)
-                   for paragraph in doc.paragraphs):
+                   for paragraph in passages):
                 label, url = SOURCES[source]
                 found.append(Reference(source, label, VERSION if source == "patch" else UNCONFIRMED, hint, url))
         result = tuple(found)
