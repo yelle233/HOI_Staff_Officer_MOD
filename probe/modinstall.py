@@ -255,6 +255,7 @@ class _Change:
     before: dict
     after: dict
     remove_dirs: tuple = ()
+    backup_root: Path | None = None
 
     def schedule(self, plan):
         if plan is None:  # standalone public helper
@@ -269,7 +270,7 @@ class _Change:
         if not self.after and not self.remove_dirs:
             return
         prefix = next(iter(self.before)).relative_to(self.root).parts[0]
-        backup = Path(tempfile.mkdtemp(prefix=prefix + ".backup-", dir=self.root))
+        backup = Path(tempfile.mkdtemp(prefix=prefix + ".backup-", dir=self.backup_root or self.root))
         for path, data in self.before.items():
             saved = backup / path.relative_to(self.root)
             saved.parent.mkdir(parents=True, exist_ok=True)
@@ -315,7 +316,8 @@ def install_mod(user, mod_src, *, _plan=None):
     new = {dst / name: data for name, data in files.items()}
     descriptor = files["descriptor.mod"].rstrip(b"\r\n")
     new[mod_root / MOD_FILE] = descriptor + b"\n" + MOD_PATH_LINE.encode() + b"\n"
-    _Change(mod_root, old, new).schedule(_plan)
+    # Keep backups outside mod/ so game launchers never scan backup descriptors as duplicate mods.
+    _Change(mod_root, old, new, backup_root=Path(user)).schedule(_plan)
     return dst
 
 
@@ -324,7 +326,7 @@ def uninstall_mod(user, *, _plan=None):
     old, folders = _check_mod_ours(mod_root)
     if not old:
         return []
-    _Change(mod_root, old, {}, tuple(folders)).schedule(_plan)
+    _Change(mod_root, old, {}, tuple(folders), backup_root=Path(user)).schedule(_plan)
     return [str(mod_root / MOD_DIR), str(mod_root / MOD_FILE)]
 
 

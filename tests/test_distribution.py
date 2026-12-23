@@ -129,6 +129,7 @@ def test_game_starting_during_preflight_refuses_before_backups(machine, monkeypa
     assert (files(game), files(mods)) == before
     assert not any(game.glob("*.backup-*"))
     assert not any(mods.glob("*.backup-*"))
+    assert not any(mods.parent.glob("*.backup-*"))
 
 
 @pytest.mark.parametrize("foreign", [
@@ -177,13 +178,15 @@ def test_upgrade_backs_up_entire_probe_and_plugin_before_replacement(machine):
     assert files(dst) == files(MOD)
     assert TITLE in (mods / mi.MOD_FILE).read_text(encoding="utf-8")
     assert (game / mi.PLUGIN_DLL).read_bytes() == DLL + b"new"
-    backup = next(p for p in mods.iterdir() if p.is_dir() and p != dst)
+    assert not any(mods.glob("*.backup-*"))
+    backup = next(p for p in mods.parent.glob("*.backup-*") if p.is_dir())
     assert files(backup) == old
     assert PROBE_DLL in files(game).values()
     (dst / "interface/ai_advisor.gui").write_bytes(b"second edits")
     assert run(base) == 0
+    assert not any(mods.glob("*.backup-*"))
     assert files(backup) == old
-    assert b"second edits" in files(mods).values()
+    assert b"second edits" in files(mods.parent).values()
 
 
 @pytest.mark.parametrize("upgrading", [False, True])
@@ -201,7 +204,8 @@ def test_failed_last_write_rolls_back_both_destinations(machine, monkeypatch, up
             assert (game / mi.PLUGIN_DLL).read_bytes() == DLL + b"new"
             if upgrading:
                 assert DLL + b"previous" in files(game).values()
-                assert b"my edits" in files(mods).values()
+                assert b"my edits" in files(mods.parent).values()
+                assert not any(mods.glob("*.backup-*"))
             raise PermissionError("launcher locked")
         return replace(src, dest, **kwargs)
 
