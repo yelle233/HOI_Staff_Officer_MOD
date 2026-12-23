@@ -2,7 +2,7 @@
 
 import re
 
-from .facts import CIVILIAN, COMBAT_FIELDS, CONSTRUCTION, NAVAL, TAG
+from .facts import CIVILIAN, COMBAT_FIELDS, CONSTRUCTION, NAVAL, TAG, XP_BRANCHES, experience_fields
 
 
 _SUPPLY_COUNTS = ("critical_supply", "no_supply_days_count")
@@ -242,7 +242,13 @@ def diagnose(question: str, facts: dict) -> list[tuple[str, str]]:
                 ("railway", "打开补给地图，检查并升级瓶颈铁路"),
                 ("supply", "卡车充足时给补给中心开启摩托化")]
     if CONSTRUCTION.search(question) or CIVILIAN.search(question):
-        return [("civ_factory", "可用民用工厂数量未知"), ("civ_factory", "打开建造界面，核对可用民工")]
+        rows = [("civ_factory", "可用民用工厂数量未知"), ("civ_factory", "打开建造界面，核对可用民工")]
+        if CONSTRUCTION.search(question):
+            rows.insert(0, ("civ_factory", "建造在用" + _show(_number(facts, "construction_active"))))
+        return rows
+    if xp := experience_fields(question):
+        labels = {key: name for name, key in XP_BRANCHES}
+        return [("army", labels[key] + "经验" + _show(_number(facts, key))) for key in xp]
     if NAVAL.search(question):
         return [("civ_factory", "生产线在用船坞" + _show(_number(facts, "active_docks"))),
                 ("civ_factory", "打开生产界面，查看舰船生产线")]

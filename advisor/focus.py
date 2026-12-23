@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 import operator
 from pathlib import Path
@@ -23,6 +24,24 @@ NUMERIC = {
     "num_divisions": ("divisions", "师数", "army"),
     "has_manpower": ("manpower", "人力", "army"),
 }
+for branch, label in (("army", "陆军"), ("navy", "海军"), ("air", "空军")):
+    key = branch + "_experience"
+    NUMERIC["has_" + key] = (key, label + "经验", "army")
+NUMERIC["has_command_power"] = ("command_power", "指挥点数", "army")
+_TUTORIAL = {
+    "political_power": "暂停非必要政治点数开支",
+    "divisions": "检查训练队列，部署已就绪的师",
+    "manpower": "查看征兵法案与增援需求",
+    "army_experience": "选部队演习，先核对装备损耗",
+    "air_experience": "选空军演习，注意燃料消耗",
+    "navy_experience": "选海军演习，注意燃料消耗",
+    "command_power": "核对顶栏指挥点的每日增长",
+}
+_FOLLOW = re.compile(r"(?:那|那么|请|再)?(?:具体(?:点哪里|怎么做|怎么点|怎么操作|怎么走|呢)?|怎么做|怎么办|怎么点|"
+                     r"然后呢?|继续(?:路线)?|完整路线|路线|前置|互斥|条件|下一步(?:呢|做什么)?|还差(?:什么|多少)?|"
+                     r"为什么(?:点不了)?)[？?。！! ]*")
+_RESTART = re.compile(r"完整|路线")
+_PAGE = 3
 
 
 @dataclass
@@ -158,6 +177,19 @@ class _Uncertain(Exception):
     """Never publish a shortest route after a partial search."""
 
 
+def _gap(field, op, actual, value):
+    """Exact difference only for the same unit; strict integer counts need one more unit."""
+    if op not in (">=", ">") or type(actual) not in (int, float) or type(value) not in (int, float):
+        return None
+    if op == ">=":
+        gap = Decimal(str(value)) - Decimal(str(actual))
+    elif field in ("divisions", "manpower") and type(value) is int and type(actual) is int:
+        gap = Decimal(value + 1) - Decimal(actual)
+    else:
+        return None
+    return f"还差{format(gap.normalize(), 'f')}" if gap > 0 else None
+
+
 def _notices(rules, key, facts, done):
     """Separate failed direct comparisons from checks we cannot decide."""
     node = rules.nodes[key]
@@ -175,7 +207,7 @@ def _notices(rules, key, facts, done):
             if name == "has_completed_focus" and op == "=" and isinstance(value, str):
                 if value not in done:
                     title = rules.label(value) if value in rules.nodes else "指定国策"
-                    failed.append(("focus", "未满足：需完成" + title))
+                    failed.append(("focus", "未满足：需完成" + title, "先完成前置国策"))
             elif name in NUMERIC and isinstance(value, (int, float)):
                 field, label, icon = NUMERIC[name]
                 actual = facts.get(field)
@@ -183,7 +215,11 @@ def _notices(rules, key, facts, done):
                     unknown = True
                 elif not COMPARE[op](actual, value):
                     line = f"未满足：{label}{op}{value}"
-                    failed.append((icon, line if len(line) <= 22 else f"未满足：{label}要求"))
+                    guide = _TUTORIAL[field] if op in (">", ">=") else f"核对{label}和国策限制"
+                    gap = _gap(field, op, actual, value)
+                    if gap and guide and len(f"{guide}，{gap}") <= 22:
+                        guide = f"{guide}，{gap}"
+                    failed.append((icon, line if len(line) <= 22 else f"未满足：{label}要求", guide))
             else:
                 # Base stability/war support are not the effective percentages.
                 unknown = True
@@ -211,6 +247,46 @@ def _requirement_hint(target: _Focus) -> tuple[str, str] | None:
     if "is_subject" in negative:
         return "focus", "需核对：和平且非附属国" if "has_war" in negative else "需核对：非附属国"
     return None
+
+
+@dataclass(frozen=True)
+class _Route:
+    steps: tuple[str, ...]
+    summary: list[tuple[str, str]]
+    guidance: list[tuple[str, str]]
+
+
+def _resolve(rules, keys, facts):
+    """Shared target rules for explicit questions and navigation: returns (target, rows)."""
+    tag = facts.get("tag")
+    own = {k for k in keys if tag in rules.nodes[k].owners}
+    national = {k for k in own if not rules.nodes[k].shared}
+    choices = national or own or {k for k in keys if rules.nodes[k].shared and not rules.nodes[k].owners}
+    if not tag or not choices:
+        return None, [("focus", "无法确认是本国国策，请核对目标")]
+    if len(choices) != 1 or choices & rules.duplicates:
+        return None, [("focus", "国策名称有歧义，请指定国策编号")]
+    target = choices.pop()
+    completed = facts.get("completed")
+    if not isinstance(completed, list):
+        return None, [("focus", "完成进度未知，请先核对前置国策")]
+    if target in set(completed):
+        return None, [("focus", "已完成：" + rules.label(target))]
+    return target, []
+
+
+def _order(rules, plan, done, warnings, current):
+    """Dependency order from the chosen plan, with completed nodes already satisfied."""
+    ready = set(done)
+    order = []
+    while plan - ready:
+        eligible = [k for k in plan - ready if all(ready.intersection(g) for g in rules.nodes[k].needs)]
+        if not eligible:
+            raise _Uncertain("无法确认顺序，请核对国策树")
+        step = min(eligible, key=lambda k: (k != current, bool(warnings[k][0]), warnings[k][1], k))
+        order.append(step)
+        ready.add(step)
+    return order
 
 
 def _route(rules, target, facts, done):
@@ -273,15 +349,15 @@ def _route(rules, target, facts, done):
 
     plans = expand(target)
     if not plans:
-        return [("focus", reason) for reason in sorted(blocked)]
+        return _Route((), [("focus", reason) for reason in sorted(blocked)], [])
 
     def score(plan):
         unmet = any(warnings[k][0] for k in plan)
         return unmet, sum(costs[k] for k in plan), len(plan), sorted(plan)
 
     plan = min(plans, key=score)
-    first = min((k for k in plan if all(done.intersection(g) for g in rules.nodes[k].needs)),
-                key=lambda k: (k != current, bool(warnings[k][0]), warnings[k][1], k))
+    order = _order(rules, plan, done, warnings, current)
+    first = order[0]
     action = "继续：" if first == current else "下一步："
     if any(warnings[first]):
         action = "先核对："
@@ -298,21 +374,42 @@ def _route(rules, target, facts, done):
     if any(warnings[k][1] for k in plan):
         notes.append("部分条件未知")
     if failed:
-        result.extend(failed[:1 if notes else 2])
+        result.extend((icon, line) for icon, line, _ in failed[:1 if notes else 2])
     elif warnings[target][1] and (hint := _requirement_hint(rules.nodes[target])):
         result.append(hint)
     if notes:
         result.append(("focus", "，".join(notes) + "，请核对国策树"))
-    return result
+    guidance = [row for icon, line, guide in failed if guide for row in ((icon, line), (icon, guide))][:3]
+    return _Route(tuple(order), result, guidance)
 
 
 class FocusIndex:
     def __init__(self, game):
         self.game = Path(game)
+        self._nav = None
 
     @cached_property
     def _rules(self):
         return _Rules(self.game)
+
+    @property
+    def target(self):
+        return self._nav["target"] if self._nav else None
+
+    def reset(self):
+        self._nav = None
+
+    def resolve_title(self, text: str) -> str | None:
+        hits = [key for key, name in self._rules.names.items() if name == text]
+        return hits[0] if len(hits) == 1 else None
+
+    def _route_for(self, target, facts):
+        try:
+            return _route(self._rules, target, facts, set(facts["completed"]))
+        except _Uncertain as exc:
+            return _Route((), [("focus", str(exc))], [])
+        except CopilotError:
+            return _Route((), [("focus", "国策条件读取失败，请核对国策树")], [])
 
     def answer(self, question: str, facts: dict) -> list[tuple[str, str]]:
         rules = self._rules
@@ -324,25 +421,72 @@ class FocusIndex:
             if current in rules.nodes:
                 return [("focus", "当前国策：" + rules.label(current))]
             return [("focus", "请说出目标国策的中文名或编号")]
+        target, rows = _resolve(rules, keys, facts)
+        if rows:
+            return rows
+        return self._route_for(target, facts).summary
 
+    def navigate(self, question: str, facts: dict, visible: str | None = None) -> list[tuple[str, str]]:
+        rules = self._rules
         tag = facts.get("tag")
-        own = {k for k in keys if tag in rules.nodes[k].owners}
-        national = {k for k in own if not rules.nodes[k].shared}
-        choices = national or own or {k for k in keys if rules.nodes[k].shared and not rules.nodes[k].owners}
-        if not tag or not choices:
-            return [("focus", "无法确认是本国国策，请核对目标")]
-        if len(choices) != 1 or choices & rules.duplicates:
+        if self._nav and self._nav["tag"] != tag:
+            self.reset()
+        keys = rules.match(question)
+        if visible is not None and ((keys and visible not in keys) or (not keys and self.target and visible != self.target)):
+            self.reset()
+            return [("focus", "目标与提示不同，请指定国策编号")]
+        if len(keys) > 1:
+            self.reset()
             return [("focus", "国策名称有歧义，请指定国策编号")]
-        target = choices.pop()
-        completed = facts.get("completed")
-        if not isinstance(completed, list):
-            return [("focus", "完成进度未知，请先核对前置国策")]
-        done = set(completed)
-        if target in done:
-            return [("focus", "已完成：" + rules.label(target))]
-        try:
-            return _route(rules, target, facts, done)
-        except _Uncertain as exc:
-            return [("focus", str(exc))]
-        except CopilotError:
-            return [("focus", "国策条件读取失败，请核对国策树")]
+        if not keys and visible in rules.nodes:
+            keys = {visible}
+        if keys:
+            target, rows = _resolve(rules, keys, facts)
+            if rows:
+                self.reset()
+                return rows
+            if not self._nav or self._nav["target"] != target:
+                self._nav = {"tag": tag, "target": target, "steps": (), "cursor": 0}
+            explicit = True
+        else:
+            if not self._nav:
+                return self.answer(question, facts)
+            if not _FOLLOW.fullmatch(question.strip()):
+                self.reset()
+                return self.answer(question, facts)
+            _, rows = _resolve(rules, {self._nav["target"]}, facts)
+            if rows:
+                self.reset()
+                return rows
+            explicit = False
+        route = self._route_for(self._nav["target"], facts)
+        if route.steps != self._nav["steps"]:
+            changed = bool(self._nav["steps"]) and bool(route.steps)
+            self._nav.update(steps=route.steps, cursor=0, notice=changed)
+        if not route.steps:
+            return route.summary
+        if "继续" in question:
+            if self._nav["cursor"] >= len(route.steps):
+                return [("focus", "路线已列完")]
+            return self._page(route.steps)
+        if _RESTART.search(question):
+            self._nav["cursor"] = 0
+            return self._page(route.steps)
+        if explicit:
+            self._nav["cursor"] = 0
+            return route.summary
+        return route.guidance or [("focus", "打开国策树，先选" + self._rules.label(route.steps[0]))]
+
+    def _page(self, steps):
+        state = self._nav
+        notice = state["notice"]
+        size = _PAGE - 1 if notice else _PAGE
+        start = state["cursor"]
+        chunk = steps[start:start + size]
+        state["cursor"] = start + len(chunk)
+        state["notice"] = False
+        rows = [("focus", "进度变化，路线已重排")] if notice else []
+        rows.extend(("focus", self._rules.label(key)) for key in chunk)
+        if start + size < len(steps):
+            rows.append(("focus", "输入“继续”查看后续"))
+        return rows

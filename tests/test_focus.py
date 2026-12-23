@@ -282,3 +282,145 @@ def test_deployed_army_hint_never_uses_free_manpower_or_displaces_failures(tmp_p
     assert "未满足：政治点数>10" in text and "条件未知" in text and "需核对：" not in text
     for key in ("GER_hidden", "GER_locked"):
         assert "需核对：" not in reply(index, key)
+
+
+def test_resume(tmp_path):
+    rules(tmp_path, """focus_tree={ focus={id=GER_z cost=1}
+        focus={id=GER_a cost=1 prerequisite={focus=GER_z}
+        available={has_army_experience>=10}} }""")
+    index = FocusIndex(tmp_path)
+    f = {"tag":"GER", "completed":[], "army_experience":9}
+    assert "GER_z" in str(index.navigate("GER_a", f))
+    assert "陆军经验" in str(index.navigate("具体怎么做", f))
+    assert "GER_z" not in str(index.navigate("完整路线", f | {"completed":["GER_z"]}))
+    index.reset()
+    assert not index.navigate("继续", f)
+
+
+def test_dependency_order_is_real_not_lexical_or_set_order(tmp_path):
+    chain = "".join(f"focus={{id=GER_{c} cost=1 prerequisite={{focus=GER_{nxt}}}}} "
+                    for c, nxt in zip("fedcb", "edcba"))
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1} " + chain + "}",
+          "\n".join(f'GER_{c}:0 "{n}"' for c, n in zip("abcdef", "甲乙丙丁戊己")))
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": []}
+    index.navigate("GER_f", f)
+    page1 = " ".join(text for _, text in index.navigate("完整路线", f))
+    page2 = " ".join(text for _, text in index.navigate("继续", f))
+    names = page1 + " " + page2
+    assert names.index("甲") < names.index("乙") < names.index("丙") < names.index("丁") < names.index("戊") < names.index("己")
+    assert "路线已列完" in " ".join(text for _, text in index.navigate("继续", f))
+
+
+def test_progress_change_keeps_the_page_cursor(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=4} focus={id=GER_b cost=4 prerequisite={focus=GER_a}} "
+                    "focus={id=GER_c cost=4 prerequisite={focus=GER_b}} "
+                    "focus={id=GER_d cost=4 prerequisite={focus=GER_c}} }")
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": [], "current": "GER_a", "progress": 1}
+    index.navigate("GER_d", f)
+    index.navigate("完整路线", f)
+    more = " ".join(text for _, text in index.navigate("继续", f | {"progress": 3}))
+    assert "GER_d" in more and "路线已列完" not in more
+
+
+def test_strict_thresholds_and_exact_xp_gap(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1 available={has_army_experience>10}} "
+                    "focus={id=GER_b cost=1 available={has_army_experience>=10}} }")
+    index = FocusIndex(tmp_path)
+    at = " ".join(text for _, text in index.answer("GER_a", {"tag": "GER", "completed": [], "army_experience": 10}))
+    above = " ".join(text for _, text in index.answer("GER_a", {"tag": "GER", "completed": [], "army_experience": 10.001}))
+    assert "未满足" in at and "未满足" not in above
+    near = {"tag": "GER", "completed": [], "army_experience": 9.999}
+    index.navigate("GER_b", near)
+    assert "还差0.001" in " ".join(text for _, text in index.navigate("具体怎么做", near))
+
+
+def test_duplicate_titles_never_resolve_to_a_target(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1} focus={id=GER_b cost=1} }",
+          'GER_a:0 "同名"\nGER_b:0 "同名"\n')
+    index = FocusIndex(tmp_path)
+    assert index.resolve_title("同名") is None
+    assert index.target is None
+
+
+def test_tag_change_and_unrelated_questions_never_hijack_navigation(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_z cost=1} focus={id=GER_a cost=1 prerequisite={focus=GER_z}} }")
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": []}
+    index.navigate("GER_a", f)
+    assert index.target == "GER_a"
+    assert index.navigate("燃料用得太快该怎么办", f) == []
+    assert index.navigate("继续", f | {"tag": "FRA"}) == []
+    assert index.target is None
+
+
+def test_ambiguous_or_conflicting_visible_id_asks_and_invalidates(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_z cost=1} focus={id=GER_a cost=1} }",
+          'GER_z:0 "甲"\nGER_a:0 "乙"\n')
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": []}
+    index.navigate("GER_a", f)
+    rows = index.navigate("继续", f, visible="GER_z")
+    assert "指定" in " ".join(text for _, text in rows)
+    assert index.target is None
+
+
+def test_impossible_route_shows_reason_without_steps(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_x cost=1} focus={id=GER_a cost=1 mutually_exclusive={focus=GER_x}} }")
+    index = FocusIndex(tmp_path)
+    index.navigate("GER_a", {"tag": "GER", "completed": ["GER_x"]})
+    text = " ".join(text for _, text in index.navigate("完整路线", {"tag": "GER", "completed": ["GER_x"]}))
+    assert "互斥" in text and "GER_a" not in text
+
+
+def test_completed_goal_and_missing_completed_list_are_reported_on_follow_up(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1} }", 'GER_a:0 "目标"\n')
+    index = FocusIndex(tmp_path)
+    index.navigate("GER_a", {"tag": "GER", "completed": []})
+    assert "未知" in " ".join(t for _, t in index.navigate("继续", {"tag": "GER"}))
+    index.navigate("GER_a", {"tag": "GER", "completed": []})
+    assert "已完成" in " ".join(t for _, t in index.navigate("继续", {"tag": "GER", "completed": ["GER_a"]}))
+
+
+def test_visible_title_conflicting_with_explicit_goal_is_refused_even_from_blank(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_z cost=1} focus={id=GER_a cost=1} }",
+          'GER_z:0 "甲"\nGER_a:0 "乙"\n')
+    index = FocusIndex(tmp_path)
+    rows = index.navigate("GER_a", {"tag": "GER", "completed": []}, visible="GER_z")
+    assert "指定" in " ".join(t for _, t in rows) and index.target is None
+
+
+def test_unrelated_phrases_never_continue_or_hijack_navigation(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_z cost=1} focus={id=GER_a cost=1 prerequisite={focus=GER_z}} }")
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": []}
+    index.navigate("GER_a", f)
+    assert index.navigate("怎么做生产计划", f) == [] and index.target is None
+    index.navigate("GER_a", f)
+    assert index.navigate("具体怎么修补给", f) == [] and index.target is None
+
+
+def test_strict_upper_bound_never_recommends_a_gap(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1 available={has_army_experience>10}} }", 'GER_a:0 "目标"\n')
+    index = FocusIndex(tmp_path)
+    f = {"tag": "GER", "completed": [], "army_experience": 10}
+    index.navigate("GER_a", f)
+    text = " ".join(t for _, t in index.navigate("具体怎么做", f))
+    assert "还差" not in text and "未满足" in " ".join(t for _, t in index.answer("GER_a", f))
+
+
+def test_reordered_page_reserves_the_continuation_slot(tmp_path):
+    rules(tmp_path, "focus_tree={ focus={id=GER_a cost=1} focus={id=GER_b cost=1} focus={id=GER_c cost=1} "
+                    "focus={id=GER_d cost=1} focus={id=GER_e cost=1 prerequisite={focus=GER_a}} "
+                    "focus={id=GER_t cost=1 prerequisite={focus=GER_e} prerequisite={focus=GER_b} "
+                    "prerequisite={focus=GER_c} prerequisite={focus=GER_d}} }",
+          "\n".join(f'GER_{c}:0 "{c}"' for c in "abcdet"))
+    index = FocusIndex(tmp_path)
+    base = {"tag": "GER", "completed": []}
+    index.navigate("GER_t", base | {"current": None})
+    first = index.navigate("完整路线", base | {"current": None})
+    rows = index.navigate("继续", base | {"current": "GER_d"})
+    texts = [t for _, t in rows]
+    assert texts[0] == "进度变化，路线已重排" and len(rows) <= 4
+    assert "输入“继续”查看后续" in texts

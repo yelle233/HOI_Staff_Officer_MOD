@@ -45,6 +45,20 @@ _OVERVIEW = re.compile(r"局势|现状|下一步|优先做|该做什么|(?:现�
                        r"\b(?:overview|status|next steps?|what (?:should i do|do i do|to do|now|next))\b", re.I)
 
 
+EXPLICIT_TOPICS = (
+    (r"建造|construction|造厂", "construction_active"),
+)
+XP_BRANCHES = (("陆军", "army_experience"), ("空军", "air_experience"), ("海军", "navy_experience"))
+
+
+def experience_fields(scoped):
+    if re.fullmatch(r"(?:我(?:的)?|现在|目前)?(?:三军|各军种)?经验(?:值|点)?(?:有|还剩|剩下)?(?:多少|几点)?[？?。!！]*",
+                    scoped.strip()):
+        return [key for _, key in XP_BRANCHES]
+    return [key for name, key in XP_BRANCHES if re.search(name + r"(?:的)?经验", scoped)
+            or re.search(r"\b" + key.split("_")[0] + r" experience\b", scoped, re.I)]
+
+
 def _number(n):
     return type(n) in (int, float) and -1e12 <= n <= 1e12 and math.isfinite(n)
 
@@ -64,7 +78,7 @@ def _read(country, tag):
     _unique(country, {"politics", "political_power", "command_power", "stability", "war_support",
                       "surrender_progress", "manpower", "equipment_deficit", "fuel_status", "focus",
                       "technology", "research", "research_slot", "research_slots", "research_status",
-                      "units", "production"})
+                      "units", "production", "experience_status"})
 
     def put(key, n, *, low=0, high=1e12, scale=1):
         if _number(n) and low <= n <= high:
@@ -145,6 +159,7 @@ def _read(country, tag):
 
     prod = country.block("production")
     if prod:
+        _unique(prod, {"general_lines"})
         military, naval = prod.blocks("military_lines"), prod.blocks("naval_lines")
         for lines, field, key in ((military, "active_factories", "active_mil"),
                                   (military, "requested_factories", "requested_mil"),
@@ -152,6 +167,18 @@ def _read(country, tag):
             values = [line.get(field) for line in lines]
             if values and all(_number(v) and v >= 0 for v in values):
                 put(key, sum(values))
+        general = prod.block("general_lines")
+        rows = [entry.value for entry in general.entries() if entry.key == "building"] if general else []
+        if rows and all(isinstance(row, Block) for row in rows) and all(
+                entry.operator == "=" for entry in general.entries() if entry.key == "building"):
+            counts = []
+            for row in rows:
+                _unique(row, {"active_factories"})
+                count = row.get("active_factories")
+                if type(count) is int and count >= 0:
+                    counts.append(count)
+            if len(counts) == len(rows):
+                put("construction_active", sum(counts), low=0)
         shortages = {}
         for line in military + naval:
             _unique(line, {"active_factories", "requested_factories"})
@@ -163,6 +190,14 @@ def _read(country, tag):
                         shortages[key] = shortages.get(key, 0) + need
         if shortages:
             facts["resource_shortage"] = shortages
+    xp = country.block("experience_status")
+    if xp:
+        keys = tuple(key for _, key in XP_BRANCHES)
+        _unique(xp, set(keys))
+        for key in keys:
+            value = xp.get(key)
+            if _number(value) and value >= 0:
+                facts[key] = value
     return facts if len(facts) > 1 else {}
 
 
@@ -208,6 +243,10 @@ def brief(question, facts):
     matches = [keys for pattern, keys in TOPICS if re.search(pattern, scoped, re.I)]
     if naval:
         matches.append("active_docks")
+    matches.extend(keys for pattern, keys in EXPLICIT_TOPICS if re.search(pattern, scoped, re.I))
+    experience = experience_fields(scoped)
+    if experience:
+        matches.append(" ".join(experience))
     if not matches and not (civilian or building) and _OVERVIEW.search(question):
         matches = [keys for _, keys in TOPICS]
     fields = " ".join(matches).split()

@@ -165,3 +165,60 @@ def test_military_shortage_question_shares_shortage_and_gap_without_unrelated_fi
     facts = snapshot("GER", COUNTRY) | dict(equipment_deficit=12)
     assert brief("军工厂缺什么？", facts) == {"tag": "GER", "active_mil": 7, "requested_mil": 8,
                                            "resource_shortage": {"steel": 3}, "equipment_deficit": 12}
+
+
+def test_xp_precision_duplicates_and_missing_fields_are_exact():
+    facts = snapshot("GER", "experience_status={army_experience=9.999 navy_experience=0}")
+    assert facts["army_experience"] == 9.999 and facts["navy_experience"] == 0
+    assert "air_experience" not in facts
+    assert not snapshot("GER", "experience_status={army_experience=1 army_experience=2}")
+    assert not snapshot("GER", "experience_status={army_experience=1} experience_status={navy_experience=2}")
+    assert snapshot("GER", "experience_status={army_experience=-1}").get("army_experience") is None
+
+
+def test_construction_sum_needs_complete_nonnegative_integer_samples():
+    complete = snapshot("GER", "production={general_lines={building={active_factories=2} building={active_factories=3}}}")
+    assert complete["construction_active"] == 5
+    assert "construction_active" not in snapshot("GER", "production={general_lines={building={active_factories=2} "
+                                                        "building={active_factories=x}}}")
+    assert "construction_active" not in snapshot("GER", "production={general_lines={building={active_factories=-1}}}")
+    assert not snapshot("GER", "production={general_lines={building={active_factories=1}}} "
+                               "production={general_lines={building={active_factories=2}}}")
+
+
+def test_experience_is_only_shared_for_an_explicit_topic():
+    facts = snapshot("GER", "experience_status={army_experience=9.999} other={army_experience=22}")
+    assert facts["army_experience"] == 9.999
+    assert brief("燃料", facts) == {"tag": "GER"}
+    assert brief("陆军经验还差多少", facts) == {"tag": "GER", "army_experience": 9.999}
+    assert "army_experience" not in brief("现在该做什么", facts)
+
+
+def test_xp_cannot_come_from_other_scopes():
+    facts = snapshot("GER", "experience_status={army_experience=9.999} other={army_experience=22}")
+    assert facts["army_experience"] == 9.999
+    assert brief("燃料", facts) == {"tag": "GER"}
+    assert not snapshot("GER", "experience_status={army_experience=1 army_experience=2}")
+
+
+def test_experience_values_are_exact_and_scoped_by_the_named_branch():
+    facts = snapshot("GER", "experience_status={army_experience=9.999 air_experience=3 navy_experience=0}")
+    assert facts["army_experience"] == 9.999 and facts["air_experience"] == 3 and facts["navy_experience"] == 0
+    assert set(brief("陆军经验", facts)) == {"tag", "army_experience"}
+    assert set(brief("空军经验", facts)) == {"tag", "air_experience"}
+    assert set(brief("经验", facts)) == {"tag", "army_experience", "air_experience", "navy_experience"}
+    assert "army_experience" not in brief("分享老玩家经验", facts)
+    assert brief("陆军燃料", facts | {"fuel_pct": 5}) == {"tag": "GER", "fuel_pct": 5}
+    assert brief("分享陆军编制经验", facts) == {"tag": "GER"}
+
+
+def test_duplicate_or_malformed_construction_rows_never_give_partial_counts():
+    assert not snapshot("GER", "production={general_lines={building={active_factories=2}}} "
+                               "production={general_lines={building={active_factories=3}}}")
+    assert not snapshot("GER", "production={general_lines={building={active_factories=2}} "
+                               "general_lines={building={active_factories=3}}}")
+    assert not snapshot("GER", "production={general_lines={building={active_factories=2 active_factories=3}}}")
+    assert "construction_active" not in snapshot("GER", "production={general_lines={building={active_factories=2} "
+                                                        "building=2}}")
+    assert "construction_active" not in snapshot("GER", "production={general_lines={building={active_factories=2} "
+                                                        "building={active_factories=x}}}")

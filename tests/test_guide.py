@@ -288,3 +288,16 @@ def test_construction_and_civilian_questions_say_unknown_and_never_quote_industr
     text = " ".join(t for _, t in diagnose(question, dict(tag="GER", active_mil=21, active_docks=7)))
     assert "建造" in text and "未知" in text
     assert "21" not in text and "7" not in text
+
+
+def test_experience_answer_is_exact_and_unknown_when_missing():
+    text = " ".join(t for _, t in diagnose("陆军经验多少", dict(tag="GER", army_experience=9.999)))
+    assert "陆军经验9.999" in text and "空军经验未知" not in text
+    assert "未知" in " ".join(t for _, t in diagnose("空军经验多少", dict(tag="GER")))
+
+
+def test_construction_usage_is_reported_only_when_known():
+    known = " ".join(t for _, t in diagnose("建造在用多少", dict(tag="GER", construction_active=5)))
+    assert "建造在用5" in known and "可用民用工厂数量未知" in known
+    unknown = " ".join(t for _, t in diagnose("建造在用多少", dict(tag="GER")))
+    assert "建造在用未知" in unknown and "可用民用工厂数量未知" in unknown
