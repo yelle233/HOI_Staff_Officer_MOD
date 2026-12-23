@@ -880,6 +880,50 @@ def test_enriched_country_details_and_structured_reply_formatting(tmp_path):
     assert "\\n\\n" in shown and "§Y1.§! 潜艇提到6坞" in shown
 
 
+def test_llm_first_mode_routes_directly_to_llm_with_local_intel_and_offline_fallback(tmp_path):
+    rich = country_text(
+        'command_power=35 production={'
+        ' military_lines={ archetype=infantry_equipment active_factories=5 requested_factories=5 factory_efficiencies={ 60 60 60 60 60 } }'
+        '}'
+    )
+    reply_json = json.dumps({"lines": [
+        {"icon": "army", "kind": "advice", "text": "结论：先走完莱茵兰再接工业线"},
+        {"icon": "mil_factory", "kind": "advice", "text": "1. 步兵装备保持5厂即可"},
+    ]}, ensure_ascii=False)
+    fake_focus = FakeFocus([("focus", "前置：重进莱茵兰，耗时70天"), ("army", "未找到该师")])
+    ctx = make(tmp_path, profile=True, countries={"GER": rich}, focus=fake_focus, model=reply_json)
+    ctx.session.llm_first = True
+
+    # Focus-matching question, line-listing question, and direct-metric question ALL go straight to LLM.
+    for q in ("吞并奥地利怎么走", "生产线效率", "指挥点有多少"):
+        ask(ctx, q)
+    assert ctx.coach.asks == 3
+    sent_focus = json.loads(ctx.sent[0][-1]["content"])["本国摘要"]
+    assert "前置：重进莱茵兰，耗时70天" in sent_focus.get("local_intel", [])
+    assert not any("未找到" in s for s in sent_focus.get("local_intel", []))
+    sent_line = json.loads(ctx.sent[1][-1]["content"])["本国摘要"]
+    assert any("效率60%" in s for s in sent_line.get("local_intel", []))
+    assert "§Y结论：§!先走完莱茵兰再接工业线" in ctx.client.last_log()
+
+    # Offline (no profile): falls back cleanly to local rules.
+    offline = make(tmp_path / "offline", profile=False, countries={"GER": rich},
+                   focus=FakeFocus([("focus", "前置：重进莱茵兰")]))
+    offline.session.llm_first = True
+    ask(offline, "吞并奥地利怎么走")
+    assert offline.coach.asks == 0
+    assert "前置:重进莱茵兰" in offline.client.last_log()
+
+
+def test_auto_alerts_and_llm_first_persist_across_connect_and_refresh(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": country_text(THREE_ALERTS)})
+    ctx.session.auto_alerts = True
+    ctx.session.llm_first = True
+    assert ctx.session.connect(status_for(ctx.game, pid=42)) is True
+    assert ctx.session.auto_alerts is True and ctx.session.llm_first is True
+    ctx.session._refresh(("single", 99, 0), "GER")
+    assert ctx.session.auto_alerts is True and ctx.session.llm_first is True
+
+
 def test_alert_list_refreshes_on_request(tmp_path):
     ctx = make(tmp_path, countries={"GER": country_text(NO_ALERTS_TEXT)})
     ctx.countries["GER"] = country_text("fuel_status={fuel=10 max_fuel=100}")

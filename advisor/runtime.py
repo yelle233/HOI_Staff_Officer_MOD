@@ -7,6 +7,7 @@ import time
 import unicodedata
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import codec_hoi
 import icons
@@ -14,7 +15,7 @@ import modinstall
 import pipe_client
 from .answer import MAX_LINES, MAX_LOCAL_LINES, compact, private_text
 from .capture import Capture
-from .coach import PRIVATE_REPLY, Coach
+from .coach import PRIVATE_REPLY, Coach, _SCOPE
 from .copilot.clausewitz import Block
 from .council import _LAWS
 from .dialogue import LOCAL_COMMAND, Desk
@@ -25,7 +26,7 @@ from .materiel import CATEGORIES, FORMATIONS, RESOURCES as _MAT_RESOURCES, SUPPO
 from .observation import Observation, battle_lines, battle_topic, observe
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
-from .transport import chat, warmup_tls
+from .transport import chat, loopback, normalize, warmup_tls
 
 PLUGIN_VERSION = "0.2.0"
 ALERT_INTERVAL = 10
@@ -156,6 +157,10 @@ _SUPPORT_SHORT.update({
 })
 _STEP_PREFIX = re.compile(r"^(\d{1,2}[\.、])\s*(.*)$")
 _VERDICT_PREFIX = re.compile(r"^结论[:：]\s*(.*)$")
+_NOISE_INTEL = re.compile(
+    r"请重新说明|请先|请指定|请说明|未找到|无法确认|无法核对|无法判断|没读到|没有读到|没有更多|"
+    r"输入“继续”|本地没有|本次明细|未读取|数据不全|画面已变化|报告格式不完整|展开进攻修正"
+)
 
 
 def _clean_loc_value(text):
@@ -501,7 +506,7 @@ def _collect_icons(game_dir):
 
 
 class Session:
-    def __init__(self, client, coach, focus, game_log, clock=time.monotonic):
+    def __init__(self, client, coach, focus, game_log, clock=time.monotonic, *, auto_alerts=False, llm_first=False):
         self.client = client
         self.coach = coach
         self._focus_factory = focus
@@ -525,7 +530,8 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
-        self.auto_alerts = False
+        self.auto_alerts = auto_alerts
+        self.llm_first = llm_first
         self._auto_probe = None
         self.anchor = None
         self.local = (None, None, 0)
@@ -590,7 +596,6 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
-        self.auto_alerts = False
         self._auto_probe = None
         self.anchor = None
         self.player = None
@@ -772,6 +777,9 @@ class Session:
         def campaign():
             return self._same_campaign(local, player)
 
+        if self.llm_first and self._llm_ready():
+            return self._answer_llm_first(raw, question, facts, frame, player, country, valid, campaign)
+
         def choose(report):
             if not (country is not None and player and self.supported and local[0] in ("single", "multi")):
                 return None
@@ -846,6 +854,82 @@ class Session:
         if lines == [PRIVATE_REPLY]:
             return lines, []
         return compact(lines or []), []
+
+    def _llm_ready(self):
+        try:
+            profile = self.coach.store.load()
+            if not profile:
+                return False
+            key = self.coach.store.key(profile)
+            return bool(key or loopback(urlsplit(normalize(profile).endpoint).hostname))
+        except Exception:
+            return False
+
+    def _gather_local_intel(self, question, facts, frame, player, country, valid, campaign):
+        """Collect verified local game-file facts as context for the LLM without hijacking the answer."""
+        intel = []
+
+        def add_rows(rows):
+            for _, text in rows or ():
+                cleaned = _plain(text)
+                if (not cleaned or private_text(cleaned) or _NOISE_INTEL.search(cleaned)
+                        or cleaned in intel):
+                    continue
+                intel.append(cleaned)
+                if len(intel) >= 6:
+                    return
+
+        if self.focus is not None and len(intel) < 6:
+            try:
+                rows, _ = self._focus(question, facts, frame, valid, campaign)
+                add_rows(rows)
+            except Disconnected:
+                raise
+            except Exception:
+                pass
+        if battle_topic(question) and len(intel) < 6:
+            try:
+                rows, _ = self._battle(question, facts, frame, player, valid)
+                add_rows(rows)
+            except Disconnected:
+                raise
+            except Exception:
+                pass
+        if self.desk is not None and len(intel) < 6:
+            try:
+                reply = self.desk.answer(question, country, facts, player, self.focus, lambda report: None)
+                if reply is not None:
+                    add_rows(reply[0])
+            except Disconnected:
+                raise
+            except Exception:
+                pass
+        return intel
+
+    def _answer_llm_first(self, raw, question, facts, frame, player, country, valid, campaign):
+        """Route every gameplay question directly to the LLM, supplying live country facts + local game intel."""
+        if not campaign():
+            return [], []
+        enriched = self._enrich_facts(facts, country, player)
+        intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign)
+        if intel:
+            enriched["local_intel"] = intel
+        if not campaign():
+            return [], []
+        try:
+            fallback = [row for row in diagnose(question, facts) if row != _SCOPE]
+        except Exception:
+            fallback = []
+        try:
+            lines = self.coach.ask(raw, enriched, fallback)
+        except Exception:
+            return [("", GENERIC_FAILURE)], []
+        if lines == [PRIVATE_REPLY]:
+            return lines, []
+        sources = [(ARMY, "依据：本国实时数据与AI综合分析")]
+        if intel:
+            sources.append((ARMY, "依据：本机游戏规则补充"))
+        return compact(lines or []), sources
 
     def _enrich_facts(self, facts, country=None, player=None):
         if not facts:
@@ -1148,7 +1232,6 @@ class Session:
         self.alerts = Alerts()
         self.had_alerts = False
         self.paused = True
-        self.auto_alerts = False
         self._auto_probe = None
         self.anchor = None
         self.local = local
@@ -1357,8 +1440,7 @@ def run():
     coach = Coach(store, send=chat)
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
     client = pipe_client.Client(pipe_client.PipeTransport())
-    session = Session(client, coach, FocusIndex, game_log)
-    session.auto_alerts = True
+    session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True)
     seen_game = False
     failures = 0
     last_hint = None
