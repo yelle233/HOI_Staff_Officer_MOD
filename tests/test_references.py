@@ -236,3 +236,96 @@ def test_terrain_guide_snippet_from_the_river_guide_is_matched():
     library, _ = make({LAND: None, STEAM_RIVER: snippet})
     refs = library.lookup("terrain", "1.20.2.1")
     assert {r.hint for r in refs} == {"经验：尽量避免强攻山地"} and {r.url for r in refs} == {STEAM_RIVER}
+
+
+# Synthetic evidence, not transcriptions of live pages.
+EXTRA = [
+    ("production", "Production", "生产效率影响工厂产出",
+     "Production efficiency affects factory output.", "Production efficiency and factory output are both listed."),
+    ("division", "Division", "师编制可含作战营和支援连",
+     "A division template can include combat battalions and support companies.",
+     "Combat battalions and support companies appear on another page about division templates."),
+    ("politics", "Ideas", "更换法案需要政治点数",
+     "Changing laws costs political power.", "Changing laws can increase political power."),
+    ("command", "Commander", "将军可指挥集团军",
+     "Generals can command armies.", "Generals command fleets, not armies."),
+    ("front", "Land battle", "被包围的师会受到战斗惩罚",
+     "Encircled divisions suffer a combat penalty.", "Encircled divisions get a bonus. A combat penalty applies elsewhere."),
+]
+
+
+def test_extra_topic_only_returns_codes_and_never_performs_a_lookup():
+    for terms, code in (("生产 军工 效率", "production"), ("编制 支援连", "division"),
+                        ("法案 顾问 国家精神 决议", "politics"), ("将领 指挥", "command"),
+                        ("战线 合围 包围", "front")):
+        for word in terms.split():
+            assert references.extra_topic("查攻略 " + word + " 私密名称") == code
+    assert references.extra_topic("战线生产") == "production"
+    assert references.extra_topic("渡河 https://evil.invalid") is None
+
+
+@pytest.mark.parametrize("topic, title, hint, evidence, irrelevant", EXTRA)
+def test_exact_wiki_takeaway_needs_one_affirmative_passage(topic, title, hint, evidence, irrelevant):
+    url = "https://hoi4.paradoxwikis.com/" + title.replace(" ", "_")
+    heading = f"<title>{title} - Hearts of Iron 4 Wiki</title><h1>{title}</h1>"
+    library, calls = make({url: heading + f"<p>{evidence}</p>"})
+    (ref,) = library.lookup(topic, "1.20.2.1")
+    assert ref.url == url and ref.hint == hint and ref.label.startswith("Wiki")
+    assert ref.version == "版本未确认"
+    assert set(calls) == ({url, STEAM_SUPPLY} if topic in ("front", "division") else {url})
+    for paragraph in (irrelevant, "It is not true that " + evidence, evidence + " This is false.",
+                      "Myth: " + evidence, evidence + "</p><p>Myth: " + evidence, "In 1.19.1 " + evidence,
+                      "Version 1.19. " + evidence, "Requires DLC: " + evidence,
+                      "Expansion only: " + evidence, evidence.replace(" ", "</p><p>")):
+        lib, _ = make({url: heading + f"<p>{paragraph}</p>"})
+        assert not lib.lookup(topic, "1.20.2.1"), paragraph
+    for wrong in ("Login", "Client Challenge", "Just a moment...", title + " 1.20.2.10",
+                  title + " 1.20.2.1 and 1.19", title + " DLC"):
+        lib, _ = make({url: f"<title>{wrong}</title><p>{evidence}</p>"})
+        assert not lib.lookup(topic, "1.20.2.1"), wrong
+    old_version, calls = make({url: heading + f"<p>{evidence}</p>"})
+    assert not old_version.lookup(topic, "1.18.1") and not calls
+
+
+def test_guide_experience_must_explicitly_refer_to_the_front():
+    guide = "<title>Steam Community :: Guide :: Supply</title>"
+    evidence = "Have enough trucks and trains for the front line."
+    wiki = "<h1>Land battle</h1><p>Encircled divisions suffer a combat penalty.</p>"
+    library, calls = make({LAND: wiki, STEAM_SUPPLY: guide + f"<p>{evidence}</p>"})
+    wiki_ref, player_ref = library.lookup("front", "1.20.2.1")
+    assert wiki_ref.url == LAND and player_ref.url == STEAM_SUPPLY and set(calls) == {LAND, STEAM_SUPPLY}
+    assert player_ref.hint == "经验：为前线备足卡车和火车"
+    assert player_ref.version == "版本未确认" and player_ref.label == "Steam玩家"
+    for body in (PAGES[STEAM_SUPPLY], "Do not " + evidence, "DLC: " + evidence, "Client Challenge " + evidence):
+        lib, _ = make({STEAM_SUPPLY: guide + f"<p>{body}</p>"})
+        assert not lib.lookup("front", "1.20.2.1")
+
+
+def test_logistics_company_experience_requires_a_guide_and_the_claim_not_just_topic_words():
+    guide = "<title>Steam Community :: Guide :: Supply</title>"
+    statement = "Logistics companies reduce supply consumption."
+    library, _ = make({STEAM_SUPPLY: guide + f"<p>{statement}</p>"})
+    (ref,) = library.lookup("division", "1.20.2.1")
+    assert ref.url == STEAM_SUPPLY and ref.hint == "经验：后勤连可降低补给消耗"
+    for heading, text in (("<title>Login</title>", statement), (guide, "Logistics companies increase supply consumption."),
+                          (guide, "Logistics companies need trucks. Railways reduce supply consumption."),
+                          (guide, "Logistics companies do not reduce supply consumption.")):
+        lib, _ = make({STEAM_SUPPLY: heading + f"<p>{text}</p>"})
+        assert not lib.lookup("division", "1.20.2.1")
+
+
+@pytest.mark.parametrize("topic, url, text", [
+    ("focus", FOCUS, "It is a myth that only a single focus can be taken at a time."),
+    ("supply", LOGISTICS, "Supply does not use the railway."),
+    ("supply", STEAM_SUPPLY, "You don't need to have enough trucks and trains."),
+    ("battle", LAND, "River crossing gives a bonus to the attacker; a penalty affects defender breakthrough."),
+    ("battle", STEAM_RIVER, "Never be careful if you are crossing rivers."),
+    ("terrain", LAND, "An attacker in rough terrain gains a bonus."),
+    ("terrain", STEAM_RIVER, "Mountains are bad for pushing? Don't avoid them."),
+    ("patch", PATCH, "Investigating reports of players kicked from MP games."),
+    ("patch", PATCH, "Players being kicked from MP games has not been fixed."),
+])
+def test_old_topics_also_reject_opposite_or_unsubstantiated_claims(topic, url, text):
+    title = "<title>Hearts of Iron IV 1.20.2.1 Patch</title>" if topic == "patch" else ""
+    lib, _ = make({url: title + f"<p>{text}</p>"})
+    assert not lib.lookup(topic, "1.20.2.1")

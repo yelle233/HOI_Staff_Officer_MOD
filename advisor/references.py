@@ -17,28 +17,58 @@ MAX_HEADING = 300
 MAX_PARAGRAPHS = 2000
 BLOCK = frozenset({"p", "div", "li", "br", "tr", "ul", "ol", "table", "section", "article", "h1", "h2", "h3", "h4",
                    "title"})
-CHALLENGES = ("just a moment", "client challenge")
-VERSION_CLAIM = re.compile(r"(?<![\d.])\d+\.\d+(?:\.\d+){0,2}(?![\d.])")
+CHALLENGES = ("just a moment", "client challenge", "verify you are human", "access denied", "captcha")
+VERSION_CLAIM = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?!\d|\.\d)")
+_DOUBTFUL = re.compile(r"\?|n['’]t\b|\b(?:no(?! alternative\b)|not|none|never|neither|nor|cannot|without|false|untrue|myth|"
+                        r"wrong|incorrect|misleading|debunked|opposite|contrary|instead|however|but|outdated|removed)\b")
 SOURCES = {
     "wiki-focus": ("Wiki国策", "https://hoi4.paradoxwikis.com/National_focus"),
     "wiki-land": ("Wiki陆战", "https://hoi4.paradoxwikis.com/Land_battle"),
     "wiki-logistics": ("Wiki后勤", "https://hoi4.paradoxwikis.com/Logistics"),
+    "wiki-production": ("Wiki生产", "https://hoi4.paradoxwikis.com/Production"),
+    "wiki-division": ("Wiki编制", "https://hoi4.paradoxwikis.com/Division"),
+    "wiki-ideas": ("Wiki内政", "https://hoi4.paradoxwikis.com/Ideas"),
+    "wiki-commander": ("Wiki将领", "https://hoi4.paradoxwikis.com/Commander"),
     "steam-supply": ("Steam玩家", "https://steamcommunity.com/sharedfiles/filedetails/?id=2714213712&l=english"),
     "steam-river": ("Steam玩家", "https://steamcommunity.com/sharedfiles/filedetails/?id=1247063630&l=english"),
     "patch": ("官方公告", "https://store.steampowered.com/news/app/394360/view/719049969795862563"),
 }
-# topic -> (source, every phrase in one passage, curated hint)
+# topic -> (fixed source, affirmative relationship in one passage, curated paraphrase).
+# These are recognition patterns, not quotations or claims that the live pages contain them.
 RULES = {
-    "focus": (("wiki-focus", ("only a single focus can be taken at a time",), "同一时间只能进行一项国策"),),
-    "battle": (("wiki-land", ("river crossing", "penalty", "attacker", "breakthrough"), "渡河会削弱进攻和突破"),
-               ("steam-river", ("careful if you are crossing rivers",), "经验：优先尝试不渡河的方向")),
-    "terrain": (("wiki-land", ("terrain", "attacker", "rough terrain"), "复杂地形会削弱进攻"),
-                ("steam-river", ("mountains are bad for pushing", "avoid them"), "经验：尽量避免强攻山地")),
-    "supply": (("wiki-logistics", ("supply", "railway"), "补给：先核对铁路与补给连通"),
-               ("steam-supply", ("have enough trucks and trains",), "经验：检查卡车和火车储备")),
-    "patch": (("patch", ("kicked from mp games",), "本补丁修正了联机误踢问题"),),
+    "focus": (("wiki-focus", r"only a single focus can be taken at a time", "同一时间只能进行一项国策"),),
+    "battle": (("wiki-land", r"river crossing:? penalty(?: of [-\d%]+(?: or [-\d%]+)?)? for (?:the )?"
+                r"attacker(?: attack)? and breakthrough", "渡河会削弱进攻和突破"),
+               ("steam-river", r"careful if you are crossing rivers", "经验：优先尝试不渡河的方向")),
+    "terrain": (("wiki-land", r"attacker in rough terrain (?:suffers|takes|receives) a penalty", "复杂地形会削弱进攻"),
+                ("steam-river", r"mountains are bad for pushing(?: \([-\d%]+ penalty\))?,? so avoid them",
+                 "经验：尽量避免强攻山地")),
+    "supply": (("wiki-logistics", r"supply (?:moves|flows|is transported) (?:along|by|via|over) (?:the )?railways?",
+                "补给：先核对铁路与补给连通"),
+               ("steam-supply", r"have enough trucks and trains", "经验：检查卡车和火车储备")),
+    "patch": (("patch", r"fixed (?:players being|a bug where legit clients would get) kicked from mp games",
+               "本补丁修正了联机误踢问题"),),
+    "production": (("wiki-production", r"production efficiency (?:directly )?(?:affects|increases|determines|modifies)"
+                    r" (?:the )?factory output", "生产效率影响工厂产出"),),
+    "division": (("wiki-division", r"division(?: template)?s? (?:can include|consists? of|(?:is|are) composed of) "
+                  r"combat battalions and support companies", "师编制可含作战营和支援连"),
+                 ("steam-supply", r"logistics compan(?:y|ies) reduces? supply consumption", "经验：后勤连可降低补给消耗")),
+    "politics": (("wiki-ideas", r"changing (?:a law|laws) (?:costs|requires) political power",
+                  "更换法案需要政治点数"),),
+    "command": (("wiki-commander", r"generals? (?:can )?commands? (?:an army|armies)", "将军可指挥集团军"),),
+    "front": (("wiki-land", r"encircled divisions (?:suffer|receive|take) a combat penalty", "被包围的师会受到战斗惩罚"),
+              ("steam-supply", r"have enough trucks and trains for (?:the|your) front ?lines?", "经验：为前线备足卡车和火车")),
 }
 ALLOWED = {url for _, url in SOURCES.values()}
+
+
+def extra_topic(question: str) -> str | None:
+    for pattern, code in ((r"生产|军工|效率","production"),(r"编制|支援连","division"),
+                          (r"法案|顾问|国家精神|决议","politics"),(r"将领|指挥","command"),
+                          (r"战线|合围|包围","front")):
+        if re.search(pattern, question):
+            return code
+    return None
 
 
 @dataclass(frozen=True)
@@ -113,19 +143,28 @@ def _parse(raw):
     except Exception:
         return None
     parser._flush()
-    heading = " ".join("".join(parser.heading).split()).lower()[:MAX_HEADING]
+    heading = " ".join("".join(parser.heading).split()).lower()
+    if len(heading) > MAX_HEADING:
+        return None
     texts = (heading, parser.description, *parser.paragraphs)
     if any(marker in text for text in texts for marker in CHALLENGES):
         return None
     return _Doc(heading, tuple(parser.paragraphs), parser.description)
 
 
-def _heading_ok(heading, source, version):
+def _heading_ok(heading, source, version, topic):
     """A title may name only the requested version; the patch title must name it exactly."""
-    claims = VERSION_CLAIM.findall(heading)
-    if any(claim != version for claim in claims):
+    if not _usable(heading, version):
         return False
-    return version in claims if source == "patch" else True
+    if source == "patch":
+        return (version in VERSION_CLAIM.findall(heading) and "patch" in heading
+                and ("hearts of iron iv" in heading or "hoi iv" in heading))
+    if not heading:
+        return topic in ("focus", "battle", "terrain", "supply")
+    if source.startswith("wiki-"):
+        title = SOURCES[source][1].rsplit("/", 1)[1].lower().replace("_", " ")
+        return bool(re.match(re.escape(title) + r"\b", heading))
+    return source.startswith("steam-") and bool(re.search(r"\bguide\b", heading))
 
 
 def catalog():
@@ -133,8 +172,8 @@ def catalog():
 
 
 def _usable(paragraph, version):
-    """Reject DLC-specific passages and any explicit version claim other than the one asked about."""
-    if "dlc" in paragraph or "expansion" in paragraph:
+    """Reject negated or qualified claims, DLC scope and other versions."""
+    if "dlc" in paragraph or "expansion" in paragraph or _DOUBTFUL.search(paragraph):
         return False
     return all(claim == version for claim in VERSION_CLAIM.findall(paragraph))
 
@@ -188,22 +227,24 @@ class Library:
 
     def lookup(self, topic, version, dlcs=()):
         rules = RULES.get(topic)
-        if not rules or not isinstance(version, str) or not all(isinstance(d, str) for d in dlcs):
+        if (not rules or not isinstance(version, str) or version != VERSION
+                or not all(isinstance(d, str) for d in dlcs)):
             return ()
         key = (topic, version, tuple(sorted(dlcs)))
         now = self.clock()
         if key in self.cache and self.cache[key][0] > now:
             return self.cache[key][1]
-        rules = [rule for rule in rules if rule[0] != "patch" or version == VERSION]
         pages = self._pages({source for source, *_ in rules})
         found = []
-        for source, phrases, hint in rules:
+        for source, relation, hint in rules:
             doc = pages.get(source)
-            if doc is None or not _heading_ok(doc.heading, source, version):
+            if doc is None or not _heading_ok(doc.heading, source, version, topic):
                 continue
             passages = doc.paragraphs + ((doc.description,) if source == "patch" else ())
-            if any(all(p in paragraph for p in phrases) and _usable(paragraph, version)
-                   for paragraph in passages):
+            evidence = re.compile(r"\b" + relation + r"\b")
+            # Do not cherry-pick one occurrence if another explicitly disputes the same claim.
+            matches = [p for p in passages if evidence.search(p)]
+            if matches and all(_usable(p, version) for p in matches):
                 label, url = SOURCES[source]
                 found.append(Reference(source, label, VERSION if source == "patch" else UNCONFIRMED, hint, url))
         result = tuple(found)
