@@ -63,6 +63,13 @@
   #report[data-kind="ok"] { color: #bee0bd; border-color: #8db38b; }
   footer { padding: 16px 22px; background: #202c28; border-top: 0; }
   #clear { padding: 0; margin-right: auto; border: 0; box-shadow: none; background: none; color: #edbda8; }
+  .check { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+  .check input { display: inline-block; width: 18px; height: 18px; margin: 0; padding: 0; }
+  .consent { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+  .consent p { margin-top: 4px; }
+  #vision-dest { font-family: Consolas, "Courier New", monospace; overflow-wrap: anywhere; color: #152522; }
+  #sources { margin: 8px 0 0; padding-left: 20px; font-size: .92rem; }
+  #sources a { color: #2b4b3d; }
   #test { background: #394b44; color: #f6eacf; border-color: #879381; }
   #save { background: linear-gradient(#e8ce8c, #ceb16e); border-color: #f0d795; }
   @media (max-width: 760px) {
@@ -117,6 +124,16 @@
             <div><label for="backup">备用模型 <span>可选</span></label>
               <input id="backup" maxlength="256" spellcheck="false" placeholder="使用同一接口和密钥"></div>
           </div>
+          <div class="consent">
+            <label class="check"><input id="vision-on" type="checkbox" disabled><span>允许按需发送局部游戏画面</span></label>
+            <p class="hint">按 Alt+C 会尝试在本机识别游戏窗口。仅在本场战斗数字看不清时，才发送裁剪后的黑白数字图，可能计费。关闭发送不影响本机识别和文字问答。</p>
+            <label for="vision-model">视觉模型 <span>需支持图片</span></label>
+            <input id="vision-model" maxlength="256" spellcheck="false" placeholder="填写支持图片的模型名称">
+            <p class="hint">发送目的地：<strong id="vision-dest"></strong>，与上方接口和密钥相同。</p>
+            <label class="check"><input id="web-on" type="checkbox"><span>允许联网查询公开资料</span></label>
+            <p class="hint">默认关闭。开启后仅访问下列固定页面，不发送你的问题或对局数据。</p>
+            <ul id="sources"></ul>
+          </div>
         </section>
         <aside>
           <h2>通信须知</h2>
@@ -153,7 +170,25 @@
   }
   function fill(profile) {
     for (const id of fields) $(id).value = profile[id] || "";
+    consentOff();
     markPreset();
+  }
+  function consentOff() {
+    $("vision-on").checked = false;
+    $("vision-dest").textContent = $("endpoint").value.trim() || "未填写接口";
+  }
+  function renderSources(entries) {
+    $("sources").textContent = "";
+    for (const entry of entries) {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.textContent = entry.label + ' · ' + entry.code;
+      link.href = entry.url;
+      link.rel = "noopener noreferrer";
+      link.target = "_blank";
+      item.appendChild(link);
+      $("sources").appendChild(item);
+    }
   }
   async function request(action, data = {}) {
     const response = await fetch("/" + action, {
@@ -172,12 +207,23 @@
   presets.forEach(button => button.addEventListener("click", () => preset(button)));
   $("endpoint").addEventListener("input", () => {
     $("key").value = "";
+    consentOff();
     markPreset();
+  });
+  $("vision-model").addEventListener("input", () => {
+    $("vision-on").disabled = !$("vision-model").value.trim();
+    if ($("vision-on").disabled) $("vision-on").checked = false;
   });
   $("form").addEventListener("input", () => report("设置已修改，尚未保存。"));
   async function run(action) {
     if (action !== "clear" && !$("form").reportValidity()) return;
     const data = action === "clear" ? {} : Object.fromEntries(fields.map(id => [id, $(id).value.trim()]));
+    if (action === "save") {
+      const visionOn = $("vision-on").checked;
+      data.vision_model = visionOn ? $("vision-model").value.trim() : "";
+      data.approved_endpoint = visionOn ? $("endpoint").value.trim() : "";
+      data.web = $("web-on").checked;
+    }
     $("controls").disabled = true;
     report(action === "test" ? "正在连接主模型…" : "正在更新本机设置…");
     try {
@@ -187,7 +233,11 @@
         $("controls").disabled = false;
       } else {
         $("key").value = "";
-        if (action === "clear") fill({});
+        if (action === "clear") {
+          fill({});
+          $("vision-model").value = "";
+          $("web-on").checked = false;
+        }
         report(action === "save" ? "设置已保存，可以关闭此页。" : "设置和密钥已清除，可以关闭此页。", "ok");
       }
     } catch (error) {
@@ -200,7 +250,7 @@
   $("clear").addEventListener("click", () => {
     if (confirm("确定清除本机保存的模型设置和密钥吗？此操作无法撤销。")) run("clear");
   });
-  request("load").then(({profile}) => {
+  request("load").then(({profile, vision, web, catalog}) => {
     if (profile) {
       fill(profile);
       report("已载入本机设置，密钥不回显。");
@@ -208,6 +258,13 @@
       preset(presets[0]);
       $("clear").disabled = true;
     }
+    if (vision && profile && vision.endpoint === profile.endpoint) {
+      $("vision-model").value = vision.model;
+      $("vision-on").disabled = false;
+      $("vision-on").checked = true;
+    }
+    $("web-on").checked = web === true;
+    renderSources(catalog);
     $("controls").disabled = false;
   }).catch(() => report(expired, "error"));
 </script>

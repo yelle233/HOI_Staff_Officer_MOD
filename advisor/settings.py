@@ -1,9 +1,11 @@
 """Local setup and endpoint-bound credentials for the Staff Officer launcher."""
 
+import base64
 import ctypes
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import webbrowser
@@ -14,7 +16,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from .observation import crop_fits
+from .references import catalog
 from .transport import ModelError, Profile, chat, check_key, loopback, normalize
+
+VISION_INSTRUCTION = "只读图中带符号百分比。只输出如 -12.5% 的原值，看不清则输出 ?。"
+VISION_TEXT = re.compile(r"-[0-9]{1,3}(?:\.[0-9]{1,2})?%")
+MAX_PNG = 24576
 
 
 class _Credential(ctypes.Structure):
@@ -100,6 +108,42 @@ def _resolve(store, profile, key):
     return key
 
 
+def _approval(profile, model, approved):
+    """Image consent is bound to the exact normalized primary endpoint, never a changed one."""
+    model = normalize(Profile(profile.endpoint, model)).model
+    if normalize(Profile(approved, model)).endpoint != profile.endpoint:
+        raise ModelError("config")
+    return {"endpoint": profile.endpoint, "model": model}
+
+
+def _png_size(png):
+    if not isinstance(png, bytes) or len(png) > MAX_PNG or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+
+
+def read_percent(store, png, valid, send=chat):
+    """One local crop to a vision endpoint already authorised for this exact primary destination."""
+    size = _png_size(png)
+    if size is None or not crop_fits(*size):
+        return ""
+    profile = store.vision()
+    if profile is None:
+        return ""
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": VISION_INSTRUCTION},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}},
+    ]}]
+    try:
+        key = _resolve(store, profile, "")
+        if not valid() or store.vision() != profile:
+            return ""
+        text = send(profile, key, messages)
+    except ModelError:
+        return ""
+    return text if isinstance(text, str) and VISION_TEXT.fullmatch(text) and -100 <= float(text[:-1]) < 0 else ""
+
+
 class Store:
     def __init__(self, path=None, vault=None):
         if path is None:
@@ -123,8 +167,31 @@ class Store:
         except OSError:
             raise ModelError("config") from None
 
+    def _raw(self):
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def load(self) -> Profile | None:
         return self._read()[0]
+
+    def vision(self) -> Profile | None:
+        current = self._read()[0]
+        option = self._raw().get("vision")
+        if current is None or not isinstance(option, dict):
+            return None
+        try:
+            model, approved = option["model"], option["endpoint"]
+            if not isinstance(model, str) or normalize(Profile(approved, model)).endpoint != current.endpoint:
+                return None
+            return normalize(Profile(current.endpoint, model))
+        except (KeyError, ModelError):
+            return None
+
+    def web_enabled(self) -> bool:
+        return self._raw().get("web") is True and self._read()[0] is not None
 
     def key(self, profile: Profile) -> str:
         current, has_key = self._read()
@@ -134,16 +201,20 @@ class Store:
         check_key(key)
         return key
 
-    def save(self, profile: Profile, key: str) -> None:
+    def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False) -> None:
         profile = normalize(profile)
         resolved = _resolve(self, profile, key)
+        if type(web) is not bool or bool(vision_model) != bool(approved_endpoint):
+            raise ModelError("config")
+        vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
         old, had_key = self._read()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # A running advisor must never see a half-written settings file.
             with NamedTemporaryFile("w", dir=self.path.parent, encoding="utf-8",
                                     delete_on_close=False) as temp:
-                json.dump(asdict(profile) | {"credential": bool(resolved)}, temp, ensure_ascii=False)
+                record = asdict(profile) | {"credential": bool(resolved), "web": web}
+                json.dump(record | ({"vision": vision} if vision else {}), temp, ensure_ascii=False)
                 temp.close()
                 if key:
                     vault, target = self._vault(), _target(profile)
@@ -247,8 +318,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _action(self, data):
         store = self.server.store
         if self.path == "/load":
-            current = store.load()
-            return {"profile": asdict(current) if current else None}
+            current, vision = store.load(), store.vision()
+            return {"profile": asdict(current) if current else None,
+                    "vision": {"endpoint": vision.endpoint, "model": vision.model} if vision else None,
+                    "web": store.web_enabled(), "catalog": catalog()}
         if self.path == "/clear":
             store.clear()
             return {}
@@ -259,7 +332,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.send(profile, _resolve(store, profile, key),
                              [{"role": "user", "content": "Reply OK."}])
         elif self.path == "/save":
-            store.save(profile, key)
+            store.save(profile, key, vision_model=data.get("vision_model", ""),
+                       approved_endpoint=data.get("approved_endpoint", ""), web=data.get("web", False))
         else:
             raise ModelError("config")
         return {}

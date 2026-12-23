@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from contextlib import contextmanager
@@ -5,12 +6,14 @@ from dataclasses import asdict, replace
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
 
 from advisor import settings, transport
-from advisor.settings import Store, configure, make_server
+from advisor.capture import _png
+from advisor.settings import Store, configure, make_server, read_percent
 from advisor.transport import ModelError, Profile, chat
 
 
@@ -374,3 +377,217 @@ def test_configure_opens_page_until_explicit_save_then_closes(store, monkeypatch
     assert store.load() == LOCAL
     with pytest.raises(OSError):
         setup_request(opened[0])
+
+
+def vision_store(store, endpoint, model="vl"):
+    profile = Profile(endpoint, "main")
+    store.save(profile, "")
+    store.save(profile, "", vision_model=model, approved_endpoint=profile.endpoint)
+    return profile
+
+
+def card(width=20, height=10):
+    return _png(bytes([0, 0, 0, 255] * (width * height)), width, height, mono=True)
+
+
+def test_explicit_consent(store):
+    store.save(REMOTE, KEY)
+    assert store.vision() is None
+    store.save(REMOTE, "", vision_model="vl", approved_endpoint=REMOTE.endpoint)
+    assert Store(store.path, store.vault).vision() == Profile(REMOTE.endpoint, "vl")
+    store.save(replace(REMOTE, endpoint="https://other.invalid"), "other")
+    assert store.vision() is None
+
+
+def test_consent_and_web_are_off_by_default_and_web_is_independent(store):
+    store.save(REMOTE, KEY)
+    assert store.vision() is None and not store.web_enabled()
+    store.save(REMOTE, "", vision_model="vl", approved_endpoint=REMOTE.endpoint, web=True)
+    reopened = Store(store.path, store.vault)
+    assert reopened.vision() == Profile(REMOTE.endpoint, "vl") and reopened.web_enabled()
+    store.save(REMOTE, "")
+    assert store.vision() is None and not store.web_enabled()
+
+
+@pytest.mark.parametrize("options", [{"vision_model": "vl"}, {"approved_endpoint": REMOTE.endpoint}])
+def test_consent_requires_model_and_endpoint_together(store, options):
+    store.save(REMOTE, KEY)
+    with pytest.raises(ModelError):
+        store.save(REMOTE, "", **options)
+    assert store.vision() is None
+
+
+def test_old_destination_is_rejected_even_with_a_new_endpoint(store):
+    store.save(REMOTE, KEY)
+    new = replace(REMOTE, endpoint="https://other.invalid/v1")
+    with pytest.raises(ModelError):
+        store.save(new, "other", vision_model="vl", approved_endpoint=REMOTE.endpoint)
+    assert store.load() == REMOTE and store.vision() is None
+
+
+def test_malformed_or_stale_vision_records_and_web_flags_are_ignored(store):
+    store.save(REMOTE, KEY)
+    store.save(REMOTE, "", vision_model="vl", approved_endpoint=REMOTE.endpoint, web=True)
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    for vision in ({"endpoint": "https://other.invalid/v1", "model": "vl"}, "bad",
+                   {"endpoint": REMOTE.endpoint, "model": ""}, {"endpoint": REMOTE.endpoint},
+                   {"endpoint": 123, "model": "vl"}):
+        store.path.write_text(json.dumps(data | {"vision": vision}), encoding="utf-8")
+        assert store.vision() is None
+    store.path.write_text(json.dumps(data | {"web": "yes"}), encoding="utf-8")
+    assert not store.web_enabled() and store.load() == REMOTE
+
+
+def test_web_flag_must_be_a_real_boolean(store):
+    with pytest.raises(ModelError):
+        store.save(REMOTE, KEY, web="yes")
+
+
+def test_read_percent_sends_one_small_png_and_only_the_fixed_instruction(provider, store):
+    profile = vision_store(store, provider.base)
+    png = card()
+    provider.reply = {"choices": [{"message": {"content": "-30%"}}]}
+    assert read_percent(store, png, lambda: True) == "-30%"
+    (path, headers, body), = provider.calls
+    assert set(body) == {"model", "messages"} and body["model"] == "vl"
+    (message,) = body["messages"]
+    text, image = message["content"]
+    assert text == {"type": "text", "text": settings.VISION_INSTRUCTION}
+    assert image["type"] == "image_url"
+    assert base64.b64decode(image["image_url"]["url"].split(",", 1)[1]) == png
+    assert "Authorization" not in headers and profile.endpoint.endswith("/v1")
+
+
+def test_read_percent_stops_when_consent_is_revoked_or_the_destination_changes_during_valid(provider, store):
+    vision_store(store, provider.base)
+
+    def revoke():
+        store.save(Profile(provider.base, "main"), "", vision_model="", approved_endpoint="")
+        return True
+
+    def change():
+        store.save(Profile("http://127.0.0.1:1/v1", "main"), "")
+        return True
+
+    assert read_percent(store, card(), revoke) == ""
+    assert provider.calls == []
+    vision_store(store, provider.base)
+    assert read_percent(store, card(), change) == ""
+    assert provider.calls == []
+
+
+def test_read_percent_does_not_swallow_a_session_disconnect(provider, store):
+    vision_store(store, provider.base)
+
+    def disconnected():
+        raise ConnectionError("session gone")
+
+    with pytest.raises(ConnectionError):
+        read_percent(store, card(), disconnected)
+    assert provider.calls == []
+
+
+@pytest.mark.parametrize("status, reply", [
+    (200, {"choices": [{"message": {"content": "?"}}]}),
+    (200, {"choices": [{"message": {"content": "-30.555%"}}]}),
+    (200, {"choices": [{"message": {"content": "-120%"}}]}),
+    (200, {"choices": [{"message": {"content": "30%"}}]}),
+    (200, {"choices": [{"message": {"content": "-30% 请核对"}}]}),
+    (500, {"error": "provider detail"}),
+])
+def test_read_percent_returns_nothing_for_refusals_errors_and_invalid_output(provider, store, status, reply):
+    vision_store(store, provider.base)
+    provider.status, provider.reply = status, reply
+    assert read_percent(store, card(), lambda: True) == ""
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize("png", [b"not a png", card(200, 100), card(20, 10) + b"\0" * 24577])
+def test_read_percent_checks_the_image_before_any_send(provider, store, png):
+    vision_store(store, provider.base)
+    assert read_percent(store, png, lambda: True) == ""
+    assert provider.calls == []
+
+
+def test_test_connection_stays_text_only_even_with_vision_configured(store, capsys):
+    calls = []
+
+    def send(profile, key, messages):
+        calls.append(messages)
+        return "OK"
+
+    store.save(REMOTE, KEY)
+    store.save(REMOTE, "", vision_model="vl", approved_endpoint=REMOTE.endpoint, web=True)
+    with running(make_server(store, send)) as server:
+        assert setup_request(server.url, "test", asdict(REMOTE))[0] == 200
+        assert calls == [[{"role": "user", "content": "Reply OK."}]]
+    assert not any(capsys.readouterr())
+
+
+def test_save_rejects_an_old_destination_over_http_and_changes_nothing(store):
+    store.save(REMOTE, KEY)
+    new = asdict(replace(REMOTE, endpoint="https://other.invalid/v1")) | {"key": "other"}
+    with running(make_server(store)) as server:
+        status, _ = setup_request(server.url, "save", new | {"vision_model": "vl",
+                                                             "approved_endpoint": REMOTE.endpoint})
+        assert status == 400
+        assert not server.done.is_set()
+    assert store.load() == REMOTE and store.vision() is None
+
+
+def test_load_reports_option_state_and_the_public_catalog(store):
+    store.save(REMOTE, KEY)
+    store.save(REMOTE, "", vision_model="vl", approved_endpoint=REMOTE.endpoint, web=True)
+    with running(make_server(store)) as server:
+        status, text = setup_request(server.url, "load")
+    info = json.loads(text)
+    assert status == 200 and info["profile"] == asdict(REMOTE)
+    assert info["vision"] == {"endpoint": REMOTE.endpoint, "model": "vl"} and info["web"] is True
+    assert {entry["code"] for entry in info["catalog"]} and all(set(e) == {"code", "label", "url"}
+                                                                for e in info["catalog"])
+
+
+def test_setup_page_renders_user_text_and_links_without_html_strings():
+    page = (settings.Path(settings.__file__).with_name("setup.html")).read_text(encoding="utf-8")
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page
+    assert "textContent" in page and "createElement" in page
+    assert "entry.label + ' · ' + entry.code" in page or 'entry.label + " · " + entry.code' in page
+    assert "按 Alt+C 会尝试在本机识别游戏窗口。仅在本场战斗数字看不清时，才发送裁剪后的黑白数字图，可能计费。关闭发送不影响本机识别和文字问答。" in page
+
+
+def test_read_percent_refuses_another_authorised_endpoint_saved_during_valid(store):
+    first = Profile("http://127.0.0.1:1/v1", "main")
+    second = Profile("http://127.0.0.1:2/v1", "main")
+    store.save(first, "")
+    store.save(first, "", vision_model="vl", approved_endpoint=first.endpoint)
+    send = Mock(return_value="-30%")
+
+    def switch():
+        store.save(second, "")
+        store.save(second, "", vision_model="vl2", approved_endpoint=second.endpoint)
+        return True
+
+    assert read_percent(store, card(), switch, send) == ""
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("rewrite", ["revoke", "change"])
+def test_read_percent_refuses_a_change_made_during_the_key_lookup(store, monkeypatch, rewrite):
+    profile = Profile("http://127.0.0.1:1/v1", "main")
+    store.save(profile, "")
+    store.save(profile, "", vision_model="vl", approved_endpoint=profile.endpoint)
+    real_key = store.key
+
+    def key_and_rewrite(looked_up):
+        data = json.loads(store.path.read_text(encoding="utf-8"))
+        if rewrite == "revoke":
+            data.pop("vision")
+        else:
+            data["vision"]["endpoint"] = "http://127.0.0.1:2/v1"
+        store.path.write_text(json.dumps(data), encoding="utf-8")
+        return real_key(looked_up)
+
+    monkeypatch.setattr(store, "key", key_and_rewrite)
+    send = Mock(return_value="-30%")
+    assert read_percent(store, card(), lambda: True, send) == ""
+    send.assert_not_called()
