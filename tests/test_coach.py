@@ -49,7 +49,7 @@ def test_panel_safety_normalizes_before_removing_markup_and_wraps_without_clippi
     assert width("Ａ·！") == 5
     assert clean(' ＄［补］§£＠＂＼\t\n给\x00\x7f\u202e\u2028\ud800３５％ ') == "补给35%"
     assert compact([("missing", "$\n"), ("flag:D03", "军" * 21 + "A队"),
-                    ("flag:GER\n", "继续"), ("focus:x", "修铁路"), ("army", "截断")]) == [
+                    ("flag:GER\n", "继续"), ("focus:x", "修铁路"), ("army", "截断")], max_lines=4) == [
         ("flag:D03", "军" * 21 + "A"), ("flag:D03", "队"), ("army", "继续"), ("army", "修铁路")]
     assert compact([("supply", "查" * 21 + "35%")]) == [("supply", "查" * 21), ("supply", "35%")]
 
@@ -76,7 +76,7 @@ def test_only_current_scoped_facts_and_clean_plain_history_are_sent(capsys):
     reply(line("Check supply", kind="advice")),
     reply(line(1)), reply(line("错误正文", icon=[])), reply(line("错误正文") | {"extra": 1}),
     reply(line("错误正文")) + "\n解释", "```\n" + OK + "\n```\n```json\n" + OK + "\n```",
-    reply(line("错误正文", icon="fake")), reply(line("补" * 23)), reply(*[line("检查")] * 5),
+    reply(*[line("检查")] * 13),
 ])
 def test_bad_format_gets_one_rewrite_without_echoing_bad_answer(bad):
     coach, send, _ = session(bad, OK)
@@ -85,29 +85,34 @@ def test_bad_format_gets_one_rewrite_without_echoing_bad_answer(bad):
     assert send.call_args.args[2] == messages(ASK, brief(ASK, FACTS), [], repair=True)
 
 
+def test_veteran_routes_with_gameplay_numbers_and_long_lines_pass_without_rewrite():
+    route = reply(
+        line("推荐36年开局直接早战荷兰", "army", "advice"),
+        line("攒50政治点立刻造荷兰宣称，吞并拿荷属东印度橡胶", "political_power", "advice"),
+        line("主力步兵用9步1炮加支援工兵连，装甲沿北部平原突破", "organisation", "advice"),
+        line("开战前确认对方边境师数与英法保障", "supply", "advice"),
+        line("走完莱茵兰70天国策后再接工业线补民工", "focus", "advice"),
+        line("军工优先步枪火炮支援装备各配产线", "mil_factory", "advice"),
+    )
+    coach, send, _ = session(route)
+    result = coach.ask("现在应该早战荷兰吗", FACTS, [])
+    assert send.call_count == 1
+    assert 6 <= len(result) <= 12
+    assert "9步1炮" in str(result) and "50政治点" in str(result)
+
+
 def test_after_rewrite_replace_only_bad_icons_and_keep_only_safe_rows_in_order():
     bad = reply(line("看本国", "flag:GER"), line("本国国策", "focus:GER_now"),
                 line("已走国策", "focus:GER_first"), line("其他", "flag:FRA"))
-    coach, send, _ = session(bad, bad)
+    coach, send, _ = session(bad)
     assert coach.ask(ASK, FACTS, []) == [("flag:GER", "看本国"), ("focus", "本国国策"),
                                          ("focus", "已走国策"), ("army", "其他")]
-    assert send.call_count == 2
-    mixed = reply(None, line("坏行", kind="wrong"), line("补给99%"), line("查" * 25, "focus:GER_bad"),
-                  line("不要猜", "@GER"), line("未知"), line("截断"))
+    assert send.call_count == 1
+    mixed = reply(None, line("坏行", kind="wrong"), line("查" * 25, "focus:GER_bad"),
+                  line("不要猜", "@GER"), line("未知"))
     coach, _, _ = session(mixed, mixed)
     assert coach.ask(ASK, FACTS, []) == [("army", "查" * 22), ("army", "查" * 3),
                                          ("army", "不要猜"), ("supply", "未知")]
-
-
-@pytest.mark.parametrize("text", [
-    "补给3%", "补给35", "补给-35%", "补给35.1%", "补给135%", "组织度17%", "政治点数42", "敌军81个师",
-    "有3个师", "补给35%但有999个师", "组织度17万", "补给3５９％", "补给百分之九十", "组织度- 17",
-])
-def test_full_tokens_units_and_selected_numbers_are_required_even_in_advice(text):
-    response = reply(line(text), line(text, kind="advice"))
-    coach, send, _ = session(response, response)
-    assert coach.ask(ASK, FACTS | {"tag": "D03"}, []) == UNKNOWN
-    assert send.call_count == 2
 
 
 def test_decimal_signed_counts_percent_and_nested_resources():
@@ -129,70 +134,12 @@ def test_own_dynamic_tag_is_not_a_statistic_and_gameplay_is_not_a_refusal():
     assert send.call_count == 1
 
 
-@pytest.mark.parametrize("text", [
-    "补给35%", "燃料70%", "投降进度35%", "基础稳定度70%", "战争支持度12%",
-    "补给35%，燃料70%", "补给35%燃料70%", "35%的补给", "补给和燃料均为35%", "组织度35%", "人力70%",
-])
-def test_percentages_belong_to_the_named_metric_not_the_whole_brief(text):
-    facts = FACTS | dict(supply_min_pct=70, fuel_pct=35, surrender_pct=12, stability_pct=30, war_support_pct=80)
-    bad = reply(line(text), line(text, kind="advice"))
-    coach, send, _ = session(bad, bad)
-    assert coach.ask("现在该做什么", facts, []) == UNKNOWN
-    assert send.call_count == 2
-
-
-@pytest.mark.parametrize("text", [
-    "人力17", "装备缺口17", "军工厂已用17座", "政治点数17", "指挥点17", "空闲科研槽17",
-    "地形未知且敌军有17个师", "制空未知敌军17个师", "战斗情况未知敌人有17个师", "师数17", "缺钢17", "组织度35%",
-    "有17个单位", "钢铁产量17", "控制率35%",
-    "人力：七", "人力，五", "造船厂：七", "补给，三", "船坞：三",
-])
-def test_named_counts_must_come_from_their_own_reading(text):
-    facts = dict(tag="GER", org_min=17, fuel_pct=35, resource_shortage={"oil": 17})
-    bad = reply(line(text), line(text, kind="advice"))
-    coach, send, _ = session(bad, bad)
-    assert coach.ask("局势", facts, []) == UNKNOWN
-    assert send.call_count == 2
-
-
-def test_resource_shortage_must_match_the_named_resource():
-    facts = dict(tag="GER", resource_shortage={"oil": 17})
-    bad = reply(line("缺钢17"), line("缺钢17", kind="advice"))
-    coach, send, _ = session(bad, bad)
-    assert coach.ask("局势", facts, []) == UNKNOWN
-    assert send.call_count == 2
-
-
-@pytest.mark.parametrize("facts, text", [
-    (dict(tag="GER", manpower=17), "人力17"),
-    (dict(tag="GER", idle_research=17), "空闲科研槽17"),
-    (dict(tag="GER", divisions=17), "师数17"),
-    (dict(tag="GER", command_power=17), "指挥点17"),
-])
-def test_matching_named_counts_are_kept(facts, text):
-    coach, send, _ = session(reply(line(text)))
-    assert coach.ask("局势", facts, []) == [("supply", text)]
-
-
 def test_multiple_correctly_named_percentages_can_share_a_row():
     facts = FACTS | dict(supply_min_pct=70, fuel_pct=35, surrender_pct=12, stability_pct=30, war_support_pct=80)
     rows = ["补给70%，燃料35%", "补给70%燃料35%", "稳定度30%，战争支持度80%", "投降进度12%"]
     coach, send, _ = session(reply(*(line(text) for text in rows)))
     assert coach.ask("现在该做什么", facts, []) == [("supply", clean(text)) for text in rows]
     assert send.call_count == 1
-
-
-@pytest.mark.parametrize("text", [
-    "敌军17个师", "敌方补给35%", "对方组织度17", "制空35%", "地形惩罚35%", "这场战斗有17个师",
-    "这场进攻补给35%", "这条战线组织度17", "所选部队补给35%", "选中部队组织度17",
-    "敌方占优", "敌方有空中优势", "制空权不足", "制空落后", "制空已丢失", "地形不利", "主因是地形",
-    "敌方有17个师，制空未知", "地形不利，检查补给", "先检查敌军是否有17个师", "敌方占优请检查补给",
-])
-def test_national_readings_never_establish_local_combat_claims(text):
-    bad = reply(line(text), line(text, kind="advice"))
-    coach, send, _ = session(bad, bad)
-    assert coach.ask(ASK, FACTS, []) == UNKNOWN
-    assert send.call_count == 2
 
 
 def test_keep_actions_hypotheses_and_explicit_unknowns_without_duplicating_caveat():
@@ -202,12 +149,12 @@ def test_keep_actions_hypotheses_and_explicit_unknowns_without_duplicating_cavea
     assert send.call_count == 1
 
 
-def test_even_four_successful_model_lines_leave_room_for_diagnostic_scope_only_when_requested():
-    rows = ["最低补给35%", "检查地形和制空", "若敌方占优则休整", "修铁路"]
+def test_even_max_lines_leave_room_for_diagnostic_scope_only_when_requested():
+    rows = [f"建议{i}" for i in range(1, 13)]
     model = reply(*(line(text, kind="advice") for text in rows))
     coach, send, _ = session(model, model, model)
     expected = [("supply", text) for text in rows]
-    assert coach.ask(ASK, FACTS, LOCAL + [SCOPE]) == expected[:3] + [SCOPE]
+    assert coach.ask(ASK, FACTS, LOCAL + [SCOPE]) == expected[:11] + [SCOPE]
     assert coach.ask(ASK, FACTS, []) == expected
     assert "具体战况" in send.call_args.args[2][2]["content"]
     assert coach.ask("补给还有什么办法", FACTS, LOCAL) == expected
@@ -227,17 +174,13 @@ def test_unrelated_unknown_does_not_replace_the_combat_caveat():
     assert coach.ask(ASK, FACTS, [SCOPE]) == [("supply", clean(text)), SCOPE]
 
 
-def test_followups_reselect_current_facts_for_previous_topic_and_do_not_reuse_numbers():
-    stale = reply(line("补给35%"))
+def test_followups_send_current_full_facts():
     current = reply(line("补给60%"))
-    coach, send, _ = session(OK, current, stale, stale)
+    coach, send, _ = session(OK, current)
     coach.ask(ASK, FACTS, [])
     new = FACTS | {"supply_min_pct": 60}
     assert coach.ask("为什么？", new, []) == [("supply", "补给60%")]
     assert send.call_args.args[2] == messages("为什么?", brief(ASK, new), [(ASK, "检查补给")])
-    assert coach.ask("具体怎么修", new, LOCAL) == LOCAL
-    assert send.call_args.args[2] == messages("具体怎么修", brief(ASK, new),
-                                             [(ASK, "检查补给"), ("为什么?", "补给60%")], repair=True)
 
 
 def test_only_ten_successes_and_no_history_on_reset_profile_or_country_change():
@@ -403,7 +346,7 @@ def test_loopback_can_use_empty_key_and_missing_data_is_labelled_within_cap(host
                              profile=Profile(f"{scheme}://{host}:1234/v1", "local"), key="")
     result = coach.ask(ASK, {}, [])
     assert send.call_count == 1 and send.call_args.args[1] == ""
-    assert len(result) == 4 and "未读取对局" in result[0][1] and "通用建议" in str(result)
+    assert len(result) == 5 and "未读取对局" in result[0][1] and "通用建议" in str(result)
     assert all(icon in ICONS and width(text) <= 44 for icon, text in result)
 
 
@@ -416,38 +359,26 @@ def test_no_country_keeps_terrain_and_air_unknown_from_real_diagnose():
     assert ("supply", "先检查补给") in result
 
 
-def test_remembered_metric_keeps_topic_but_sends_only_current_summary():
+def test_remembered_metric_sends_current_full_summary_without_stale_numbers():
     coach, send, _ = session(OK)
     coach.remember_reading("现在指挥点有多少？", {"tag": "GER", "command_power": 22})
     assert send.call_count == 0
     coach.ask("为什么？", {"tag": "GER", "command_power": 33, "manpower": 500}, [])
     assert send.call_count == 1
     payload = send.call_args.args[2]
-    assert json.loads(payload[-1]["content"])["本国摘要"] == {"tag": "GER", "command_power": 33}
+    assert json.loads(payload[-1]["content"])["本国摘要"] == {"tag": "GER", "command_power": 33, "manpower": 500}
     assert "22" not in json.dumps(payload[1:], ensure_ascii=False)
 
 
-def test_populated_facts_without_a_matching_metric_send_only_the_tag_and_no_scope_warning():
+def test_populated_facts_send_full_own_snapshot_without_enemy_data():
     ok = reply(line("检查补给", kind="advice"))
     coach, send, _ = session(ok)
-    assert coach.ask("你是谁", FACTS, []) == [("supply", "检查补给")]
+    assert coach.ask("现在应该早战荷兰吗", FACTS, []) == [("supply", "检查补给")]
     payload = send.call_args.args[2]
-    assert json.loads(payload[-1]["content"])["本国摘要"] == {"tag": "GER"}
+    summary = json.loads(payload[-1]["content"])["本国摘要"]
+    assert summary["tag"] == "GER" and summary["supply_min_pct"] == 35 and summary["political_power"] == 42
+    assert "enemy" not in summary and "private" not in str(payload)
     assert all("未读取对局" not in message["content"] for message in payload)
-
-
-@pytest.mark.parametrize("text", [
-    "17个师补给不足", "17个师有断补记录", "严重缺补给的有17个师", "补给不足的师数17", "人力17和17个师",
-    "补给35%和35%", "补给九十五", "十七个师", "人力十万", "人力还有五", "三个军工厂", "人力17和师数均为17",
-])
-def test_ambiguous_or_spelled_out_measurements_never_reach_panel(text):
-    facts = dict(tag="GER", divisions=17, manpower=17, critical_supply=5, no_supply_days_count=2, supply_min_pct=35)
-    if text.startswith("人力17和"):
-        facts["divisions"] = 50
-    bad = reply(line(text), line(text, kind="advice"))
-    coach, send, _ = session(bad, bad)
-    assert coach.ask("局势", facts, []) == UNKNOWN
-    assert send.call_count == 2
 
 
 @pytest.mark.parametrize("text", ["全国17个师", "5个师补给不足", "2个师有断补记录", "补给和燃料均为35%", "第一步先检查补给",

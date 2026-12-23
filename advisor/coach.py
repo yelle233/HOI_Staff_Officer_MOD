@@ -73,7 +73,7 @@ def _comparison_messages(data, options):
 
 
 def _diagnostic(local_lines, message):
-    return compact(local_lines)[:MAX_LINES - 1] + compact([("army", message)])[:1]
+    return compact(local_lines, max_lines=3) + compact([("army", message)], max_lines=1)
 
 
 class Coach:

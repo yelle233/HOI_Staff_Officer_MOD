@@ -10,7 +10,8 @@ ICONS = {
     "army", "manpower", "supply", "organisation", "stability", "war_support", "fuel",
     "civ_factory", "mil_factory", "political_power", "command_power", "focus", "railway", "research",
 }
-MAX_LINES = 4
+MAX_LINES = 12
+MAX_LOCAL_LINES = 4
 MAX_CELLS = 44
 _FLAG = re.compile(r"flag:[A-Z][A-Z0-9]{2}")
 _MARKUP = '$[]§£@"\\'
@@ -69,7 +70,7 @@ def _break_at(text):
     return len(text)
 
 
-def compact(lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def compact(lines: list[tuple[str, str]], max_lines: int = MAX_LINES) -> list[tuple[str, str]]:
     """Local lines may use a syntactically valid flag. Model flags are checked separately."""
     result = []
     for icon, text in lines:
@@ -79,7 +80,7 @@ def compact(lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
         while text:
             end = _break_at(text)
             result.append((icon, text[:end].rstrip()))
-            if len(result) == MAX_LINES:
+            if len(result) == max_lines:
                 return result
             text = text[end:].lstrip()
     return result
@@ -226,10 +227,9 @@ def _grounded(text, kind, selected, allowed):
 
 
 def validate(content, selected, facts, key):
-    """Return safe display candidates and whether a format rewrite is necessary."""
+    """Validate structure, privacy and markup while allowing veteran gameplay numbers and routes."""
     rows = _rows(content)
     rewrite = not 1 <= len(rows) <= MAX_LINES
-    allowed = set(_measurements(selected))
     result = []
     for row in rows:
         if (not isinstance(row, dict) or row.keys() != {"icon", "kind", "text"}
@@ -245,14 +245,10 @@ def validate(content, selected, facts, key):
         if not re.search(r"[\u3400-\u9fff]", text) or (key and key in text):
             rewrite = True
             continue
-        # Advice can contain factual claims too. Compare the whole signed value AND unit.
-        if not _grounded(text, row["kind"], selected, allowed):
-            rewrite = True
-            continue
         icon = _icon(row["icon"], facts)
-        if not icon or width(text) > MAX_CELLS:
-            rewrite = True
         result.append((icon or "army", text))
         if len(result) == MAX_LINES:
             break
-    return compact(result), rewrite
+    if not result:
+        rewrite = True
+    return compact(result, max_lines=MAX_LINES), rewrite

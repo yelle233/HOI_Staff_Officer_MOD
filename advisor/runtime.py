@@ -10,9 +10,10 @@ import codec_hoi
 import icons
 import modinstall
 import pipe_client
-from .answer import MAX_LINES, compact, private_text
+from .answer import MAX_LINES, MAX_LOCAL_LINES, compact, private_text
 from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach
+from .council import _LAWS
 from .dialogue import LOCAL_COMMAND, Desk
 from .facts import TAG, direct_experience, read_country
 from .focus import FocusIndex
@@ -481,13 +482,60 @@ class Session:
             return compact([hint] + local_lines), [(ARMY, "依据：本局目标与可用的本国读数")]
         if not campaign():
             return [], []
+        enriched = self._enrich_facts(facts, country, player)
         try:
-            lines = self.coach.ask(raw, facts, local_lines)
+            lines = self.coach.ask(raw, enriched, local_lines)
         except Exception:
             return [("", GENERIC_FAILURE)], []
         if lines == [PRIVATE_REPLY]:
             return lines, []
         return compact(lines or []), []
+
+    def _enrich_facts(self, facts, country=None, player=None):
+        if not facts:
+            return facts
+        enriched = dict(facts)
+        current = facts.get("current")
+        if isinstance(current, str) and self.focus is not None:
+            rules = getattr(self.focus, "_cached_rules", None)
+            if rules is None and hasattr(self.focus, "_rules"):
+                try:
+                    rules = self.focus._rules
+                except Exception:
+                    rules = None
+            if rules is not None and hasattr(rules, "names"):
+                title = rules.names.get(current)
+                if title:
+                    enriched["current_focus_name"] = title
+        ideas = []
+        if country is not None and player:
+            try:
+                politics = country.block("politics")
+                if politics is not None and all(e.value == player for e in politics.entries() if e.key in ("owner", "country")):
+                    ideas_block = politics.block("ideas")
+                    if ideas_block is not None and all(e.value == player for e in ideas_block.entries() if e.key in ("owner", "country")):
+                        ideas = [item for item in ideas_block.bare() if isinstance(item, str)][:40]
+            except Exception:
+                ideas = []
+        if ideas:
+            laws = []
+            spirits = []
+            titles = {}
+            if self.desk is not None and hasattr(self.desk, "council"):
+                try:
+                    titles = self.desk.council.rules.titles
+                except Exception:
+                    titles = {}
+            for key in ideas:
+                if key in _LAWS:
+                    laws.append(_LAWS[key])
+                elif key in titles and len(spirits) < 6:
+                    spirits.append(titles[key])
+            if laws:
+                enriched["active_laws"] = laws[:4]
+            if spirits:
+                enriched["active_spirits"] = spirits
+        return enriched
 
     def _guard(self, frame, facts, local, player):
         """One check before any frame-based step: recognised mode, same campaign, supported build, frame last."""
@@ -537,7 +585,7 @@ class Session:
             sources.append(("focus", "依据：本机国策规则"))
         refs = ()
         if (getattr(self.focus, "target", None) and FOCUS_FOLLOW.search(question)
-                and not PAGING.search(question) and len(rows) < MAX_LINES):
+                and not PAGING.search(question) and len(rows) < MAX_LOCAL_LINES):
             refs, _ = self._references("focus")
         if visible and not valid():
             self._reset_focus()
@@ -569,7 +617,7 @@ class Session:
         if extra and not obs.via_image:
             lines[0] = self.coach.suggest(question, facts, [lines[0], (ARMY, extra)], valid) or lines[0]
         topic = AUTO_TOPIC.get(obs.modifier)
-        if topic and len(lines) < MAX_LINES:
+        if topic and len(lines) < MAX_LOCAL_LINES:
             refs, _ = self._references(topic)
             if refs and valid():
                 lines.append((ARMY, refs[0].hint))
@@ -577,7 +625,7 @@ class Session:
         if not valid():
             return [], []
         self.battle_action = extra if extra and lines[0][1] != extra else "展开己方进攻修正，核对其他减益"
-        return lines[:MAX_LINES], sources
+        return lines[:MAX_LOCAL_LINES], sources
 
     def _manual_battle(self, match):
         lines = battle_lines(Observation(modifier=match[1], percent=float(match[2])))
@@ -597,7 +645,7 @@ class Session:
         for ref in refs[:2]:
             lines += [(ARMY, _citation(ref)), (ARMY, ref.hint)]
             sources.append((ARMY, _citation(ref)))
-        return compact(lines)[:MAX_LINES], sources
+        return compact(lines, max_lines=MAX_LOCAL_LINES), sources
 
     def _references(self, topic):
         """Every public lookup passes here: known mode, supported build, valid player, web switch on."""

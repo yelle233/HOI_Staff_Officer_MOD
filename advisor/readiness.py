@@ -38,6 +38,10 @@ DIVISION_WORDS = re.compile(r"师.*(?:缺|编制|装备|补给|组织度|作战�
 NATIONAL_WORDS = re.compile(r"库存|日产|全国缺口|多久补齐")
 INTENT = re.compile(r"调|该|如何|怎么|建议|优先|要不要|加厂|加军工|增产")
 UNKNOWN_DIV = re.compile(r"[0-9\u4e00-\u9fff]{1,4}师")
+GENERIC_UNIT_GUIDE = re.compile(
+    r"(?:(?<!第)(?<![\d一二三四五六七八九十百])(?:步兵|装甲|坦克|机械化|摩托化|骑兵|山地|伞兵|空降|陆战|守备|填线|主力|进攻|突破)师)"
+    r".*(?:怎么|如何|配|编|用|造|推荐|模板|好不好|值不值|强不强|有用)"
+)
 GENERIC = re.compile(r"哪个|哪支|各|所有|全部|最缺|最低|最差")
 LABEL_TO_CATEGORY = {label: arch for arch, label in CATEGORIES.items()}
 SRC_EQ = ("army", "依据：本国逐师装备读数")
@@ -59,7 +63,7 @@ class Assessment:
 
 
 def _assess(rows, sources, comparison=None, options=()):
-    return Assessment(compact(rows), sources, comparison, options)
+    return Assessment(compact(rows, max_lines=ROWS), sources, comparison, options)
 
 
 def _category(text):
@@ -310,6 +314,8 @@ class Readiness:
             if self._page is None:
                 return None
             return _assess(UNREAD, []) if country is None else self._continue(country)
+        if GENERIC_UNIT_GUIDE.search(q) and not RANK.search(q) and not ORDINAL.search(q):
+            return self._forget()
         related = bool(ORG_FOLLOW.search(q) or LINE_FOLLOW.search(q) or WHY_FOLLOW.search(q) or ORDINAL.search(q)
                        or RANK.search(q) or LINE_WORDS.search(q) or DIVISION_WORDS.search(q)
                        or (NATIONAL_WORDS.search(q) and _category(q)))

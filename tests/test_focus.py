@@ -57,7 +57,8 @@ def test_conversation_or_and_base_days_and_progress(tmp_path):
     assert "德奥合并" in text and "1项" in text and "70天" in text
     assert "已完成" in reply(index, "德奥合并", completed=["GER_anschluss"])
     assert "捷径" in reply(index, "现在什么国策？", current="GER_fast")
-    assert "目标" in reply(index, "国策怎么走", current=None)
+    assert "没有进行中" in reply(index, "现在什么国策？", current=None)
+    assert index.answer("德国开局国策怎么走", {"tag": "GER", "completed": []}) == []
 
 
 def test_shared_focus_cross_file_and_non_greedy_shortcut(tmp_path):
@@ -205,7 +206,7 @@ def test_never_echo_free_text_or_unsafe_translation(tmp_path):
     rules(tmp_path, "focus_tree = { focus = { id = GER_start cost = 1 } }",
           ' GER_start: "§R[ROOT.GetName]$key$"\n')
     index = FocusIndex(tmp_path)
-    assert "未收录的内容" not in reply(index, "国策", current="未收录的内容")
+    assert "未收录的内容" not in reply(index, "现在什么国策", current="未收录的内容")
     assert "无关输入" not in reply(index, "无关输入 GER_start")
 
 

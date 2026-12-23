@@ -565,12 +565,29 @@ def test_focus_answer_bypasses_model_and_shows_local_line(tmp_path):
     assert "下一步" in ctx.client.last_log()
 
 
-def test_real_focus_index_without_rules_gives_hint_and_no_model(tmp_path):
-    ctx = make(tmp_path, polls=["国策怎么走"])
+def test_real_focus_index_open_focus_question_routes_to_veteran_coach(tmp_path):
+    ctx = make(tmp_path, profile=True, model=model_reply(("focus", "advice", "先走莱茵兰再补工业")),
+               polls=["德国开局国策怎么走"])
     ctx.session.focus = FocusIndex(ctx.game)
     ctx.session.step()
-    assert ctx.sent == [] and ctx.coach.asks == 0
-    assert "请说出目标国策" in ctx.client.last_log()
+    assert len(ctx.sent) == 1 and ctx.coach.asks == 1
+    assert "莱茵兰" in ctx.client.last_log()
+
+
+def test_open_template_and_early_war_questions_send_full_own_snapshot(tmp_path):
+    country = country_text(
+        "stability=0.7 war_support=0.3 politics={political_power=50 ideas={partial_economic_mobilisation}} "
+        "units={division={organisation=25 army_current_supply_ratio=0.5 max_supply=1}} "
+        "fuel_status={fuel=80 max_fuel=100} production={military_lines={active_factories=20 requested_factories=20}}")
+    ctx = make(tmp_path, profile=True, countries={"GER": country},
+               model=model_reply(("army", "advice", "推荐36年早战荷兰"), ("organisation", "advice", "主力9步1炮配工兵")),
+               polls=["现在应该早战荷兰吗", "步兵师怎么配编制"])
+    ctx.session.step()
+    summary = json.loads(ctx.sent[0][-1]["content"])["本国摘要"]
+    assert summary["divisions"] == 1 and summary["active_mil"] == 20 and summary["active_laws"] == ["部分动员"]
+    assert "36年早战荷兰" in ctx.client.last_log()
+    ctx.session.step()
+    assert len(ctx.sent) == 2 and "9步1炮" in ctx.client.last_log()
 
 
 def test_focus_local_answer_with_configured_key_is_refused(tmp_path):
@@ -627,14 +644,14 @@ def test_local_metric_lookup_answers_without_any_model_call(tmp_path):
     assert "指挥点数22" in ctx.client.last_log()
 
 
-def test_metric_follow_up_sends_only_the_current_reading(tmp_path):
+def test_metric_follow_up_sends_current_full_snapshot(tmp_path):
     ctx = make(tmp_path, profile=True, countries={"GER": country_text("command_power=22")},
                model=model_reply(("supply", "advice", "先补充指挥点")), polls=["现在指挥点有多少？"])
     ctx.session.step()
     ctx.countries["GER"] = country_text("command_power=33 manpower=500")
     ask(ctx, "为什么？")
     assert len(ctx.sent) == 1
-    assert json.loads(ctx.sent[0][-1]["content"])["本国摘要"] == {"tag": "GER", "command_power": 33}
+    assert json.loads(ctx.sent[0][-1]["content"])["本国摘要"] == {"tag": "GER", "command_power": 33, "manpower": 500}
 
 
 def test_fuel_question_stays_model_eligible(tmp_path):
@@ -1087,7 +1104,7 @@ def test_windows_console_is_set_to_utf8(monkeypatch, capsys):
     assert calls and all(c.get("encoding") == "utf-8" for c in calls)
 
 
-def test_fuel_question_sends_only_fuel_from_a_populated_country(tmp_path):
+def test_fuel_question_sends_full_own_snapshot_from_populated_country(tmp_path):
     country = country_text(
         "fuel_status={fuel=10 max_fuel=100} manpower=3000 command_power=25 equipment_deficit=18 "
         "research_slot=2 research={ empty={ } } "
@@ -1095,7 +1112,8 @@ def test_fuel_question_sends_only_fuel_from_a_populated_country(tmp_path):
     ctx = make(tmp_path, profile=True, countries={"GER": country},
                model=model_reply(("fuel", "advice", "先暂停非必要演习")), polls=["燃料用得太快该怎么办"])
     ctx.session.step()
-    assert json.loads(ctx.sent[0][-1]["content"])["本国摘要"] == {"tag": "GER", "fuel_pct": 10}
+    summary = json.loads(ctx.sent[0][-1]["content"])["本国摘要"]
+    assert summary["tag"] == "GER" and summary["fuel_pct"] == 10 and summary["manpower"] == 3000 and summary["active_mil"] == 2
 
 
 # ---------------------------------------------------------------- task 4 integration

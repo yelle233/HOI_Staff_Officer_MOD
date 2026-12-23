@@ -625,7 +625,7 @@ class Council:
                 facts = _leaders(country, tag, self.rules, topic, q, category)
             else:
                 facts = _government(country, tag, self.rules, topic, q, category)
-            lines = ((row, src) for text, src in facts for row in compact([(icon, text)]))
+            lines = ((row, src) for text, src in facts for row in compact([(icon, text)], max_lines=4))
             page = list(islice(lines, offset, offset + 5))
         except (CopilotError, OSError):
             return unknown

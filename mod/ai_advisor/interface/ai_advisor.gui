@@ -75,7 +75,7 @@ guiTypes = {
 				text = "AI_ADVISOR_LOG_VIEW"
 				font = "hoi_16mbs"
 				maxWidth = 370
-				maxHeight = 800
+				maxHeight = 2000
 				format = left
 			}
 		}

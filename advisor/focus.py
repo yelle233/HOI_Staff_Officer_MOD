@@ -461,12 +461,12 @@ class FocusIndex:
         rules = self._rules
         keys = rules.match(question)
         if not keys:
-            if "国策" not in question:
+            if not re.fullmatch(r"(?:请问)?(?:我(?:的|国)?|本国)?(?:现在|当前|目前)(?:在走|正在走|正在点|选的|的)?(?:什么|啥)国策[？?。！! ]*", question.strip()):
                 return []
             current = facts.get("current")
             if current in rules.nodes:
                 return [("focus", "当前国策：" + rules.label(current))]
-            return [("focus", "请说出目标国策的中文名或编号")]
+            return [("focus", "当前没有进行中的国策")]
         target, rows = _resolve(rules, keys, facts)
         if rows:
             return rows

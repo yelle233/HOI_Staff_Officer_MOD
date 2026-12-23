@@ -76,24 +76,27 @@ def test_malformed_or_wrong_country_never_infers_data_from_foreign_blocks(text):
     assert snapshot("GER", text) == {}
 
 
-@pytest.mark.parametrize("question,key", [
-    ("指挥点", "command_power"), ("指挥力", "command_power"), ("指挥能力", "command_power"),
-    ("Command Power", "command_power"), ("人力", "manpower"), ("兵员", "manpower"),
-    ("征兵", "manpower"), ("MANPOWER", "manpower"), ("军工厂", "active_mil"),
-])
-def test_single_topic_excludes_unrelated_fields(question, key):
-    facts = dict(tag="GER", command_power=0, manpower=2500, political_power=50, active_mil=2, org_min=9)
-    assert brief(question, facts) == {"tag": "GER", key: facts[key]}
+def test_full_own_country_brief_covers_any_strategy_question():
+    facts = dict(tag="GER", command_power=0, manpower=2500, political_power=50, active_mil=2, org_min=9,
+                 divisions=30, fuel_pct=80, current_focus_name="重进莱茵兰",
+                 active_laws=["部分动员", "有限出口"], active_spirits=["苦涩的失败"])
+    shared = brief("现在应该早战荷兰吗", facts)
+    assert shared == {
+        "tag": "GER", "command_power": 0, "manpower": 2500, "political_power": 50,
+        "active_mil": 2, "org_min": 9, "divisions": 30, "fuel_pct": 80,
+        "current_focus": "重进莱茵兰", "active_laws": ["部分动员", "有限出口"],
+        "active_spirits": ["苦涩的失败"],
+    }
 
 
-def test_allowlist_is_applied_again_before_sending_and_questions_are_scoped():
+def test_allowlist_is_applied_again_before_sending_and_strips_private_fields():
     own = snapshot("GER", "GER={" + COUNTRY + "}")
     own.update(enemy={"production": 9999}, nickname="secret", path="private")
     own["resource_shortage"]["private"] = 88
-    attack = brief("为什么打不动", own)
-    assert attack["supply_min_pct"] == 30 and "political_power" not in attack
-    economy = brief("军工厂缺资源吗", own)
-    assert economy["resource_shortage"] == {"steel": 3} and "org_min" not in economy
+    shared = brief("现在应该早战荷兰吗", own)
+    assert shared["supply_min_pct"] == 30 and shared["political_power"] == 123
+    assert shared["resource_shortage"] == {"steel": 3}
+    assert shared["completed_focus_count"] == 2
     payload = json.dumps(messages("怎么修", brief("怎么修", own), []), ensure_ascii=False)
     for forbidden in ("private", "secret", "9999", "GER_now", "GER_first", "111"):
         assert forbidden not in payload
@@ -111,30 +114,11 @@ def test_thresholds_and_untrusted_fields():
     assert snapshot("GER", "manpower={ratio=50000}") == {}
 
 
-@pytest.mark.parametrize("question,keys", [
-    ("燃料用得太快该怎么办", "fuel_pct"), ("科研怎么选", "idle_research"), ("研究槽全满了吗", "idle_research"),
-    ("组织度怎么恢复", "org_sample org_min"),
-    ("前线补给不足", "supply_sample supply_min_pct critical_supply no_supply_days_count"),
-    ("提高稳定度和战支", "stability_pct war_support_pct"), ("军工厂如何分配", "active_mil requested_mil"),
-    ("海军造船", "active_docks"), ("怎样管理政治点数", "political_power"), ("你是谁", ""),
-    ("组织度和燃料", "org_sample org_min fuel_pct"),
-    ("生产怎么调", "active_mil requested_mil active_docks resource_shortage equipment_deficit"),
-])
-def test_populated_snapshot_only_shares_requested_measurements(question, keys):
-    facts = snapshot("GER", COUNTRY) | dict(manpower=3000, command_power=25, equipment_deficit=18)
-    assert brief(question, facts) == {"tag": "GER", **{k: facts[k] for k in keys.split()}}
-
-
 def test_overview_question_shares_the_broad_fields():
     facts = snapshot("GER", COUNTRY) | dict(manpower=3000, command_power=25, equipment_deficit=18)
     shared = brief("现在该做什么", facts)
     assert {"fuel_pct", "idle_research", "org_min", "political_power", "manpower", "command_power",
-            "equipment_deficit", "active_mil", "resource_shortage"} <= set(shared)
-
-
-def test_naval_factories_select_docks_not_military_factories():
-    facts = snapshot("GER", COUNTRY)
-    assert brief("海军工厂怎么样", facts) == {"tag": "GER", "active_docks": facts["active_docks"]}
+            "equipment_deficit", "active_mil", "resource_shortage", "divisions", "active_docks"} <= set(shared)
 
 
 @pytest.mark.parametrize("raw", [
@@ -146,25 +130,6 @@ def test_naval_factories_select_docks_not_military_factories():
 ])
 def test_ambiguous_measurements_are_not_evidence(raw):
     assert snapshot("GER", "command_power=15 " + raw) == {}
-
-
-@pytest.mark.parametrize("question,keys", [
-    ("军工厂缺什么？", "active_mil requested_mil resource_shortage equipment_deficit"),
-    ("民用工厂有多少", ""), ("民工够吗", ""), ("建造什么", ""), ("civilian factories", ""),
-    ("海军工厂", "active_docks"), ("造船厂", "active_docks"), ("船坞", "active_docks"),
-    ("海军生产怎么调", "active_docks"),
-    ("民用工厂生产怎么调", ""), ("民用工厂生产和燃料", "fuel_pct"), ("造船厂生产怎么调", "active_docks"),
-    ("建造军工厂", ""), ("建造船坞", ""), ("造船厂生产和燃料", "active_docks fuel_pct"),
-])
-def test_factory_questions_share_only_their_own_measurements(question, keys):
-    facts = snapshot("GER", COUNTRY) | dict(equipment_deficit=12)
-    assert brief(question, facts) == {"tag": "GER", **{k: facts[k] for k in keys.split()}}
-
-
-def test_military_shortage_question_shares_shortage_and_gap_without_unrelated_figures():
-    facts = snapshot("GER", COUNTRY) | dict(equipment_deficit=12)
-    assert brief("军工厂缺什么？", facts) == {"tag": "GER", "active_mil": 7, "requested_mil": 8,
-                                           "resource_shortage": {"steel": 3}, "equipment_deficit": 12}
 
 
 def test_xp_precision_duplicates_and_missing_fields_are_exact():
@@ -186,30 +151,16 @@ def test_construction_sum_needs_complete_nonnegative_integer_samples():
                                "production={general_lines={building={active_factories=2}}}")
 
 
-def test_experience_is_only_shared_for_an_explicit_topic():
-    facts = snapshot("GER", "experience_status={army_experience=9.999} other={army_experience=22}")
-    assert facts["army_experience"] == 9.999
-    assert brief("燃料", facts) == {"tag": "GER"}
-    assert brief("陆军经验还差多少", facts) == {"tag": "GER", "army_experience": 9.999}
-    assert "army_experience" not in brief("现在该做什么", facts)
-
-
 def test_xp_cannot_come_from_other_scopes():
     facts = snapshot("GER", "experience_status={army_experience=9.999} other={army_experience=22}")
     assert facts["army_experience"] == 9.999
-    assert brief("燃料", facts) == {"tag": "GER"}
+    assert brief("开局怎么玩", facts) == {"tag": "GER", "army_experience": 9.999}
     assert not snapshot("GER", "experience_status={army_experience=1 army_experience=2}")
 
 
-def test_experience_values_are_exact_and_scoped_by_the_named_branch():
-    facts = snapshot("GER", "experience_status={army_experience=9.999 air_experience=3 navy_experience=0}")
-    assert facts["army_experience"] == 9.999 and facts["air_experience"] == 3 and facts["navy_experience"] == 0
-    assert set(brief("陆军经验", facts)) == {"tag", "army_experience"}
-    assert set(brief("空军经验", facts)) == {"tag", "air_experience"}
-    assert set(brief("经验", facts)) == {"tag", "army_experience", "air_experience", "navy_experience"}
-    assert "army_experience" not in brief("分享老玩家经验", facts)
-    assert brief("陆军燃料", facts | {"fuel_pct": 5}) == {"tag": "GER", "fuel_pct": 5}
-    assert brief("分享陆军编制经验", facts) == {"tag": "GER"}
+def test_manpower_supports_scalar_and_single_element_block():
+    assert snapshot("GER", "manpower={ 250000 }") == {"tag": "GER", "manpower": 250000}
+    assert snapshot("GER", "manpower={ ratio=50000 }") == {}
 
 
 def test_duplicate_or_malformed_construction_rows_never_give_partial_counts():

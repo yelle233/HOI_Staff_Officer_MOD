@@ -148,7 +148,7 @@ def test_input_box_and_log_box_settings():
     assert "ignore_enter = yes" in box
     assert 'font = "hoi_18"' in box
     log = block(text, 'name = "ai_advisor_log"')
-    assert "maxWidth = 370" in log and "maxHeight = 800" in log and 'text = "AI_ADVISOR_LOG_VIEW"' in log
+    assert "maxWidth = 370" in log and "maxHeight = 2000" in log and 'text = "AI_ADVISOR_LOG_VIEW"' in log
     assert "size = { width = 420" in block(text, 'name = "ai_advisor_window"')
 
 
