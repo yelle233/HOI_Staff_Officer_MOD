@@ -486,7 +486,7 @@ def main(argv=None):
     try:
         if mode is None:
             mode = ask_mode()
-        print("测试开始。请在游戏里按 F8 或点左下角的“随军参谋”打开面板，用中文输入法输入问题后按回车。")
+        print("测试开始。请在游戏里按 Alt+C 或点左下角的“随军参谋”打开面板，用中文输入法输入问题后按回车。")
         print("测试结束后，在本窗口按 Q 键（或 Ctrl+C）生成报告。报告文件：%s" % zip_path.name)
         run(pipe_client.Client(pipe_client.PipeTransport()), out_dir, zip_path, game_log, mode,
             quit_check=console_quit_requested, notify=print, max_polls=max_polls)

@@ -27,7 +27,7 @@ def embed():
 @pytest.fixture
 def fake_dll(tmp_path):
     dll_bytes = b"MZ" + b"\0" * 64 + "HOI4 Staff Officer".encode("utf-16-le")
-    path = tmp_path / "version.dll"
+    path = tmp_path / "xinput1_3.dll"
     path.write_bytes(dll_bytes)
     return path
 
@@ -46,7 +46,7 @@ def test_package_contains_launchers_python_probe_and_payload(package):
         names = set(z.namelist())
     for name in ["安装.bat", "开始测试.bat", "卸载.bat", "使用说明.txt", "LICENSE", "THIRD_PARTY_NOTICES.md",
                  "python/python.exe", "python/python312.dll", "probe/probe.py", "probe/modinstall.py",
-                 "payload/version.dll", "payload/mod/ai_advisor/descriptor.mod",
+                 "payload/xinput1_3.dll", "payload/mod/ai_advisor/descriptor.mod",
                  "payload/mod/ai_advisor/interface/ai_advisor.gui"]:
         assert name in names, name
     assert not any(n.startswith(("tests/", "report/", "plugin/")) for n in names)
@@ -101,7 +101,7 @@ def test_fetch_embed_rejects_bad_download(tmp_path, monkeypatch):
 
 
 WINE = os.environ.get("HOI_WINE")
-SHIPPED_DLL = ROOT / "plugin" / "build" / "version.dll"
+SHIPPED_DLL = ROOT / "plugin" / "build" / "xinput1_3.dll"
 SHIPPED_HOST = ROOT / "plugin" / "build" / "host.exe"
 
 
@@ -115,8 +115,8 @@ def test_wine_end_to_end_from_shipped_zip(tmp_path):
     host = tmp_path / "host"
     host.mkdir()
     shutil.copy(SHIPPED_HOST, host / "host.exe")
-    shutil.copy(SHIPPED_DLL, host / "version.dll")
-    env = dict(os.environ, WINEDLLOVERRIDES="version=n,b", WINEDEBUG="-all")
+    shutil.copy(SHIPPED_DLL, host / "xinput1_3.dll")
+    env = dict(os.environ, WINEDLLOVERRIDES="xinput1_3=n,b", WINEDEBUG="-all")
     host_proc = subprocess.Popen([WINE, str(host / "host.exe")], cwd=host, env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

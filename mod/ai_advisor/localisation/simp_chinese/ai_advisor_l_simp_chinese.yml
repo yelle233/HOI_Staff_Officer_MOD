@@ -1,9 +1,9 @@
 ﻿l_simp_chinese:
  AI_ADVISOR_TITLE:0 "随军参谋"
- AI_ADVISOR_LOG:0 "未检测到插件。请先运行 随军参谋的安装程序。"
+ AI_ADVISOR_LOG:0 "未检测到插件。请先运行随军参谋的安装程序。"
  AI_ADVISOR_STATUS:0 "按回车发送"
  AI_ADVISOR_CLOSE:0 "关闭"
- AI_ADVISOR_TOGGLE_TIP:0 "打开或关闭 随军参谋面板（快捷键 F8）"
+ AI_ADVISOR_TOGGLE_TIP:0 "打开或关闭随军参谋面板（快捷键 Alt+C）"
  AI_ADVISOR_IRONMAN_TIP:0 "暂不支持铁人模式"
  AI_ADVISOR_ENCODING:0 "补给测试"
  AI_ADVISOR_MARKERS:0 "A£B§C\nD"

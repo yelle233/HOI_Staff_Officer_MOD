@@ -7,6 +7,13 @@
 
 #include "core.h"
 
+struct XINPUT_STATE_PROBE {
+    DWORD dwPacketNumber;
+    unsigned char rest[16];
+};
+
+extern "C" DWORD WINAPI XInputGetState(DWORD user, XINPUT_STATE_PROBE* state);
+
 namespace {
 
 volatile uintptr_t g_zero = 0;
@@ -25,10 +32,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 int main() {
-    PrintModulePath(L"version.dll");
+    PrintModulePath(L"xinput1_3.dll");
 
-    DWORD size = GetFileVersionInfoSizeW(L"kernel32.dll", nullptr);
-    printf("GetFileVersionInfoSizeW(kernel32.dll) = %lu (last error %lu)\n", (unsigned long)size,
+    XINPUT_STATE_PROBE state = {};
+    DWORD rc = XInputGetState(0, &state);
+    printf("XInputGetState(0) = %lu (1167 = no controller; last error %lu)\n", (unsigned long)rc,
            (unsigned long)GetLastError());
 
     DWORD code = 0;

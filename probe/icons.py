@@ -11,11 +11,12 @@ PRIORITY = [
     ("army", "GFX_army_experience"),
     ("manpower", "GFX_manpower_texticon"),
     ("stability", "GFX_stability_texticon"),
-    ("war_support", "GFX_war_support_texticon"),
+    ("war_support", "GFX_war_support_icon"),
     ("civ_factory", "GFX_civ_factory"),
     ("mil_factory", "GFX_mil_factory"),
     ("fuel", "GFX_fuel_texticon"),
     ("supply", "GFX_supply_texticon"),
+    ("organisation", "GFX_organization_texticon"),
 ]
 KEYWORDS = {
     "supply": "supply",

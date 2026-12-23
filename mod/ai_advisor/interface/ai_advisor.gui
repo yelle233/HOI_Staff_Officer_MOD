@@ -11,7 +11,7 @@ guiTypes = {
 			quadTextureSprite = "GFX_button_94x31"
 			buttonText = "AI_ADVISOR_TITLE"
 			buttonFont = "hoi_16mbs"
-			shortcut = "F8"
+			shortcut = "ALT+C"
 			pdx_tooltip = "AI_ADVISOR_TOGGLE_TIP"
 		}
 

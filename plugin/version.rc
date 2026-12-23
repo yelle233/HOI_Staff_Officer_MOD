@@ -15,8 +15,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "HOI4 Staff Officer probe plugin\0"
             VALUE "FileVersion", "0.1.0.0\0"
-            VALUE "InternalName", "version\0"
-            VALUE "OriginalFilename", "version.dll\0"
+            VALUE "InternalName", "xinput1_3\0"
+            VALUE "OriginalFilename", "xinput1_3.dll\0"
             VALUE "ProductName", "HOI4 Staff Officer\0"
             VALUE "ProductVersion", "0.1.0\0"
         END

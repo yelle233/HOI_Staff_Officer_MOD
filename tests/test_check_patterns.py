@@ -69,7 +69,7 @@ def test_load_patterns_reads_real_table():
         "loc_loader", "localize", "tag_parse", "country_by_id", "tag_name",
         "writer_ctor", "mem_file", "box_insert", "box_set", "box_dtor", "box_dtor_old",
     ]
-    assert pats["tag_parse"] == "48 8B 13 48 83 C2 20 48 8D 4D ?? E8 ?? ?? ?? ?? 8B 08"
+    assert pats["tag_parse"] == "48 8B 13 48 83 C2 20 48 8D 4D ?? E8 ?? ?? ?? ?? 8B 08 E9"
 
 
 def _fill(pattern: str) -> bytes:
@@ -118,3 +118,13 @@ def test_check_duplicate_is_reported(tmp_path, capsys):
     path.write_bytes(exe)
     assert cp.main(["check_patterns.py", str(path)]) == 1
     assert re.search(r"box_set\s+多处\(2\)", capsys.readouterr().out)
+
+
+REAL_EXE = ROOT / ".cache" / "hoi4.exe"
+
+
+@pytest.mark.skipif(not REAL_EXE.is_file(), reason="needs .cache/hoi4.exe (HOI4 1.20.2.1, not in git)")
+def test_real_hoi4_1_20_2_1_matches_every_required_pattern(capsys):
+    assert cp.main(["check_patterns.py", str(REAL_EXE)]) == 0
+    out = capsys.readouterr().out
+    assert "tag_parse     唯一        0x25aaec" in out

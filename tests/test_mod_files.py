@@ -123,7 +123,7 @@ def test_panel_visible_needs_flag_and_not_ironman():
 
 def test_toggle_is_f8_and_ironman_has_its_own_tip():
     text = GUI.read_text(encoding="utf-8")
-    assert 'shortcut = "F8"' in block(text, 'name = "ai_advisor_toggle"')
+    assert 'shortcut = "ALT+C"' in block(text, 'name = "ai_advisor_toggle"')
     assert 'pdx_tooltip = "AI_ADVISOR_IRONMAN_TIP"' in block(text, 'name = "ai_advisor_ironman"')
 
 

@@ -497,7 +497,7 @@ def installer_setup(tmp_path, monkeypatch, foreign_mod):
     src = base / "payload" / "mod" / "ai_advisor"
     (src / "interface").mkdir(parents=True)
     (src / "descriptor.mod").write_text('name="随军参谋（第 0 步测试包）"\nversion="0.1.0"\n', encoding="utf-8")
-    (base / "payload" / "version.dll").write_bytes(b"MZ" + modinstall.MARKER.encode("utf-16-le"))
+    (base / "payload" / modinstall.PLUGIN_DLL).write_bytes(b"MZ" + modinstall.MARKER.encode("utf-16-le"))
     game = tmp_path / "game"
     game.mkdir()
     docs = tmp_path / "docs"
@@ -514,7 +514,7 @@ def installer_setup(tmp_path, monkeypatch, foreign_mod):
 def test_refused_mod_leaves_plugin_untouched(tmp_path, monkeypatch, capsys):
     base, game = installer_setup(tmp_path, monkeypatch, foreign_mod=True)
     assert modinstall.main(["modinstall.py", "install"], base=base) == 5
-    assert not (game / "version.dll").exists()
+    assert not (game / modinstall.PLUGIN_DLL).exists()
     assert "未做任何修改" in capsys.readouterr().out
 
 
@@ -528,3 +528,31 @@ def test_permission_error_asks_for_administrator(tmp_path, monkeypatch, capsys):
     assert modinstall.main(["modinstall.py", "install"], base=base) == 6
     out = capsys.readouterr().out
     assert "以管理员身份运行" in out and "关闭钢铁雄心4" in out
+
+
+OTHER_PLUGINS = ["version.dll", "winhttp.dll", "winmm.dll"]
+
+
+def test_other_plugins_stay_byte_identical_through_install_and_uninstall(tmp_path, monkeypatch, capsys):
+    base, game = installer_setup(tmp_path, monkeypatch, foreign_mod=False)
+    originals = {}
+    for index, name in enumerate(OTHER_PLUGINS):
+        data = bytes(range(256)) * (4 + index) + name.encode()
+        (game / name).write_bytes(data)
+        originals[name] = data
+    assert modinstall.main(["modinstall.py", "install"], base=base) == 0
+    assert (game / modinstall.PLUGIN_DLL).is_file()
+    for name, data in originals.items():
+        assert (game / name).read_bytes() == data, name
+    assert modinstall.main(["modinstall.py", "uninstall"], base=base) == 0
+    assert not (game / modinstall.PLUGIN_DLL).exists()
+    for name, data in originals.items():
+        assert (game / name).read_bytes() == data, name
+
+
+def test_foreign_xinput1_3_is_refused_and_untouched(tmp_path, monkeypatch, capsys):
+    base, game = installer_setup(tmp_path, monkeypatch, foreign_mod=False)
+    foreign = b"someone else's xinput"
+    (game / modinstall.PLUGIN_DLL).write_bytes(foreign)
+    assert modinstall.main(["modinstall.py", "install"], base=base) == 5
+    assert (game / modinstall.PLUGIN_DLL).read_bytes() == foreign

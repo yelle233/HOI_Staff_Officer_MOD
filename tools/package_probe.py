@@ -14,7 +14,7 @@ EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
 CACHE_DIR = ROOT / ".cache"
 PROBE_DIR = ROOT / "probe"
 MOD_DIR = ROOT / "mod" / "ai_advisor"
-DEFAULT_DLL = ROOT / "plugin" / "build" / "version.dll"
+DEFAULT_DLL = ROOT / "plugin" / "build" / "xinput1_3.dll"
 DEFAULT_OUT = ROOT / "dist" / "hoi4-staff-officer-probe.zip"
 ROOT_SCRIPTS = ["安装.bat", "开始测试.bat", "卸载.bat", "使用说明.txt"]
 PROBE_MODULES = ["pipe_client.py", "icons.py", "modinstall.py", "report.py", "probe.py"]
@@ -84,7 +84,7 @@ def build(out_zip, dll, embed_zip):
             out.writestr(arcname, data)
         for module in PROBE_MODULES:
             out.write(PROBE_DIR / module, "probe/" + module)
-        out.write(dll, "payload/version.dll")
+        out.write(dll, "payload/xinput1_3.dll")
         for path in _tree_files(MOD_DIR):
             out.write(path, "payload/mod/ai_advisor/" + path.relative_to(MOD_DIR).as_posix())
     return out_zip
@@ -95,7 +95,7 @@ def check(zip_path):
     with zipfile.ZipFile(zip_path) as z:
         names = set(z.namelist())
         required = ROOT_SCRIPTS + ["LICENSE", "THIRD_PARTY_NOTICES.md", "python/python.exe", "python/python312.dll",
-                                   "python/" + PTH_NAME, "payload/version.dll",
+                                   "python/" + PTH_NAME, "payload/xinput1_3.dll",
                                    "payload/mod/ai_advisor/descriptor.mod",
                                    "payload/mod/ai_advisor/interface/ai_advisor.gui",
                                    "payload/mod/ai_advisor/common/scripted_guis/ai_advisor.txt"]

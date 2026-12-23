@@ -4,7 +4,7 @@
 
 **Goal:** 做一个能在 Windows 上双击运行的测试包，验证设计文档第 8 节的 T1 至 T4，并取回 T5 所需的数据。
 
-**Architecture:** 模组提供面板和输入框；`version.dll` 插件读输入、改文字、只读地取国家数据，通过命名管道通信；`probe.py`（随包附带的嵌入式 Python）驱动测试并生成报告。插件从 hoi4-bridge（MIT）移植所需的四个模块，不移植控制台、脚本和下命令的部分。
+**Architecture:** 模组提供面板和输入框；`xinput1_3.dll` 插件读输入、改文字、只读地取国家数据，通过命名管道通信；`probe.py`（随包附带的嵌入式 Python）驱动测试并生成报告。插件从 hoi4-bridge（MIT）移植所需的四个模块，不移植控制台、脚本和下命令的部分。
 
 **Tech Stack:** C++17，llvm-mingw 20261202 (ucrt)，MinHook 1.3.4，Python 3.12.10 嵌入版（仅标准库），pytest
 
@@ -33,7 +33,7 @@ mod/ai_advisor/                 模组本体
   interface/ai_advisor.gui
   localisation/{simp_chinese,english}/ai_advisor_l_*.yml
 plugin/
-  CMakeLists.txt  toolchain-llvm-mingw.cmake  version.def
+  CMakeLists.txt  toolchain-llvm-mingw.cmake  xinput1_3.def
   third_party/minhook/          源码，1.3.4
   src/patterns.inc              特征码表，C++ 和 Python 共用
   src/core.{h,cpp}              日志、镜像范围、特征码搜索、Guarded
@@ -89,7 +89,7 @@ PATTERN(loc_loader, "E8 ?? ?? ?? ?? 48 89 5C 24 30 48 C7 44 24 28 00 00 00 00 C7
 
 ### Task 2: 插件骨架
 
-**Files:** Create `plugin/CMakeLists.txt`, `plugin/toolchain-llvm-mingw.cmake`, `plugin/version.def`, `plugin/src/core.{h,cpp}`, `plugin/src/server.{h,cpp}`, `plugin/src/main.cpp`, `tests/native/{test_core.cpp,host.cpp}`
+**Files:** Create `plugin/CMakeLists.txt`, `plugin/toolchain-llvm-mingw.cmake`, `plugin/xinput1_3.def`, `plugin/src/core.{h,cpp}`, `plugin/src/server.{h,cpp}`, `plugin/src/main.cpp`, `tests/native/{test_core.cpp,host.cpp}`
 
 **Interfaces:** Produces（`core.h`）：
 
@@ -124,10 +124,10 @@ bool core::Guarded(void (*fn)(void*), void* ctx, DWORD* code) {
 
 被保护的 lambda 里不能构造需要析构的 C++ 对象（异常时不会执行析构），只做指针读写和游戏函数调用，结果写到外部缓冲区。
 
-- [ ] **Step 2:** `version.def` 转发 17 个导出。llvm-mingw 不支持转发到绝对路径时，改为导出跳板函数：首次调用时从 `GetSystemDirectoryW` 加载真正的 `version.dll` 并跳转。`DllMain` 内不调用 `LoadLibrary`。
+- [ ] **Step 2:** `xinput1_3.def` 导出 xinput1_3 的 11 个函数（序号 2 至 8、100 至 103）。插件文件名为 `xinput1_3.dll`，因为 `version.dll` 常被其他插件占用。llvm-mingw 不支持转发到绝对路径时，改为导出跳板函数：首次调用时从 `GetSystemDirectoryW` 加载真正的 `version.dll` 并跳转。`DllMain` 内不调用 `LoadLibrary`。
 - [ ] **Step 3:** 挂接 Present（参照 `PresentAddress`、`hk_present`），每帧执行至多 8 个排队命令。管道线程参照 `PipeThread`、`ClientThread`，保留 `PIPE_REJECT_REMOTE_CLIENTS`。请求等待超过 15 秒返回 `ERR\x1ftimeout`。`status` 不进帧队列，挂接失败时也能回答。
 - [ ] **Step 4:** `DllMain` 在 `DLL_PROCESS_ATTACH` 时 `SetEnvironmentVariableW(L"SDL_IME_SHOW_UI", L"1")`，用户已自行设置时不覆盖。
-- [ ] **Step 5:** `test_core.cpp` 用本机 g++ 编译，测试 `FindIn` 的匹配、通配符、计数和边界；平台相关部分用 `#ifdef _WIN32` 隔开。`host.cpp` 编成 `host.exe`：静态导入 `version.dll`，调用 `GetFileVersionInfoSizeW(L"kernel32.dll")` 打印结果，创建 D3D11 窗口循环 Present 10 秒；并用一次空指针读取和一次空函数指针调用验证 `Guarded` 能捕获。
+- [ ] **Step 5:** `test_core.cpp` 用本机 g++ 编译，测试 `FindIn` 的匹配、通配符、计数和边界；平台相关部分用 `#ifdef _WIN32` 隔开。`host.cpp` 编成 `host.exe`：静态导入 `xinput1_3.dll`，调用 `XInputGetState(0)` 打印返回值（无手柄时为 1167），创建 D3D11 窗口循环 Present 10 秒；并用一次空指针读取和一次空函数指针调用验证 `Guarded` 能捕获。
 - [ ] **Step 6:** 在便携版 Wine 下运行 `host.exe`，期间用管道客户端请求 `status`，确认：转发正常、Present 挂上、所有特征码为 null 且程序不崩溃。提交。
 
 ### Task 3: 文字与输入模块
@@ -178,11 +178,11 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
 - [ ] **Step 1:** 写失败的测试：`.gui`、`.txt` 花括号配平；yml 以 UTF-8 BOM 开头且首行是 `l_simp_chinese:` / `l_english:`；两种语言的键完全一致；`.gui` 中引用的 `AI_ADVISOR_*` 键都存在；scripted GUI 的 `window_name` 都在 `.gui` 中定义。
 - [ ] **Step 2:** 实现两个窗口：
 
-  - `ai_advisor_toggle_window`：右侧小图标 `ai_advisor_toggle`，`shortcut = "F8"`，点击切换国家标记 `ai_advisor_open`。
+  - `ai_advisor_toggle_window`：右侧小图标 `ai_advisor_toggle`，`shortcut = "ALT+C"`，点击切换国家标记 `ai_advisor_open`。
   - `ai_advisor_window`：420×460，可拖动。含标题、关闭图标、可滚动容器（文字框 `AI_ADVISOR_LOG`，`maxWidth = 370`，`maxHeight = 2000`）、状态行 `AI_ADVISOR_STATUS`、输入框 `ai_advisor_input`（`ignore_enter = yes`，字体 `hoi_18`）。
   - scripted GUI 用 `context_type = player_context`、`ai_enabled = { always = no }`，不使用 `dirty`。面板可见条件：`has_country_flag = ai_advisor_open` 且 `is_ironman = no`。
 
-  占位文字：`AI_ADVISOR_LOG` 为“未检测到插件。请先运行 随军参谋的安装程序。”；另有固定对照键 `AI_ADVISOR_ENCODING: "补给测试"`，用于判断游戏内部的文字编码。
+  占位文字：`AI_ADVISOR_LOG` 为“未检测到插件。请先运行随军参谋的安装程序。”；另有固定对照键 `AI_ADVISOR_ENCODING: "补给测试"`，用于判断游戏内部的文字编码。
 
 - [ ] **Step 3:** 测试通过，提交。
 
@@ -208,14 +208,14 @@ bool World(const std::wstring& path, std::string* json, std::string* err);
   4. 向面板写入欢迎语、国旗和全部选中图标的样例。
   5. 每 100 毫秒 `submit.poll`。收到文字后，面板显示该文字和 4 行带图标的示例回答，并执行一次 `country`（写入 `report/country.txt`，记录耗时）。首次提交时再执行一次 `world`；多人模式下跳过 `world`。
   6. 退出时生成 `report/summary.txt` 和 `report.zip`。报告不包含 API Key、完整用户名路径（用 `~` 代替用户目录）。
-- [ ] **Step 3:** `安装.bat`：定位 Steam 库中的游戏目录（注册表 `SteamPath` 加 `libraryfolders.vdf`，查找应用 394360），找不到时让用户粘贴路径；目标处已有 `version.dll` 且不是本插件时停止并说明，不覆盖。`卸载.bat` 只删除本插件文件和本模组。游戏运行时两者都拒绝执行。
+- [ ] **Step 3:** `安装.bat`：定位 Steam 库中的游戏目录（注册表 `SteamPath` 加 `libraryfolders.vdf`，查找应用 394360），找不到时让用户粘贴路径；目标处已有 `xinput1_3.dll` 且不是本插件时停止并说明，不覆盖；`version.dll`、`winhttp.dll`、`winmm.dll` 等其他插件完全不动。`卸载.bat` 只删除本插件文件和本模组。游戏运行时两者都拒绝执行。
 - [ ] **Step 4:** 测试通过，提交。
 
 ### Task 7: 打包与整体冒烟测试
 
 **Files:** Create `tools/package_probe.py`, `tests/test_package.py`, `LICENSE`, `THIRD_PARTY_NOTICES.md`
 
-- [ ] **Step 1:** 下载 Python 3.12.10 嵌入版并核对固定的 SHA-256，连同 `version.dll`、模组、测试程序和许可文件打成 `dist/hoi4-staff-officer-probe.zip`。
+- [ ] **Step 1:** 下载 Python 3.12.10 嵌入版并核对固定的 SHA-256，连同 `xinput1_3.dll`、模组、测试程序和许可文件打成 `dist/hoi4-staff-officer-probe.zip`。
 - [ ] **Step 2:** 测试断言压缩包内容完整、`.bat` 为 CRLF 且可被中文 Windows 正确显示（文件开头 `chcp 65001`）、不含 `.dds/.tga/.exe`（嵌入版 Python 自带的除外）。
 - [ ] **Step 3:** 在 Wine 下解压到临时目录，用包内的 Python 连接 `host.exe` 中的插件，确认报告能生成。
 - [ ] **Step 4:** 全部测试通过，提交。

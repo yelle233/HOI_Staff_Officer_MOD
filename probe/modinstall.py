@@ -10,7 +10,7 @@ GAME_EXE = "hoi4.exe"
 GAME_FOLDER = "Hearts of Iron IV"
 MARKER = "HOI4 Staff Officer"
 MOD_TITLE = "随军参谋"
-PLUGIN_DLL = "version.dll"
+PLUGIN_DLL = "xinput1_3.dll"
 PLUGIN_LOG = "hoi4_ai_advisor.log"
 MOD_DIR = "ai_advisor"
 MOD_FILE = "ai_advisor.mod"
@@ -174,7 +174,7 @@ def uninstall_mod(user):
 def check_plugin_target(game_dir):
     target = Path(game_dir) / PLUGIN_DLL
     if target.exists() and not plugin_is_ours(target):
-        raise Refused("游戏目录里已有另一个 version.dll，已停止安装，未覆盖。")
+        raise Refused("游戏目录里已有另一个 %s，已停止安装，未覆盖。" % PLUGIN_DLL)
     return target
 
 
