@@ -93,16 +93,68 @@ def _unique_object(pairs):
     return data
 
 
-def _rows(content):
-    content = content.strip()
-    fence = re.fullmatch(r"```(?:json)?(.*)```", content, re.I | re.S)
+def _extract_rows(content):
+    """Return (rows, dirty). Strict JSON succeeds cleanly; messy JSON or fenced prose sets dirty=True."""
+    stripped = content.strip()
+    fence = re.fullmatch(r"```(?:json)?(.*)```", stripped, re.I | re.S)
     try:
-        data = json.loads(fence[1] if fence else content, object_pairs_hook=_unique_object)
+        data = json.loads(fence[1] if fence else stripped, object_pairs_hook=_unique_object)
+        if isinstance(data, dict) and data.keys() == {"lines"} and isinstance(data["lines"], list):
+            return data["lines"], False
     except (ValueError, RecursionError):
+        pass
+
+    # Fallback 1: look for a fenced JSON block embedded in surrounding prose.
+    for match in re.finditer(r"```(?:json)?\s*(.*?)```", stripped, re.I | re.S):
+        try:
+            data = json.loads(match.group(1), object_pairs_hook=_unique_object)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("lines"), list):
+            return data["lines"], True
+        if isinstance(data, list):
+            return data, True
+
+    # Fallback 2: scan for the first valid JSON object/list with lines inside prose.
+    decoder = json.JSONDecoder()
+    for pos, ch in enumerate(stripped):
+        if ch != "{":
+            continue
+        try:
+            data, _ = decoder.raw_decode(stripped, pos)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("lines"), list):
+            return data["lines"], True
+
+    return [], True
+
+
+def _plain_fallback(content, key):
+    """Last-resort extraction of clean Chinese bullet/prose lines when the model refuses JSON."""
+    if not isinstance(content, str) or private_text(content) or (key and key in content):
         return []
-    if isinstance(data, dict) and data.keys() == {"lines"} and isinstance(data["lines"], list):
-        return data["lines"]
-    return []
+    stripped = content.strip()
+    if stripped.startswith(("{", "[")) and stripped.endswith(("}", "]")):
+        return []
+    rows = []
+    for raw_line in stripped.splitlines():
+        line = re.sub(r"^\s*(?:[-*•·]+)\s*", "", raw_line).replace("**", "").strip()
+        if not line or any(tok in line for tok in ("```", "{", "}", '":')):
+            continue
+        if private_text(line) or (key and key in line):
+            continue
+        text = clean(line)
+        if len(re.findall(r"[\u3400-\u9fff]", text)) < 2 or (key and key in text):
+            continue
+        rows.append(("army", text))
+        if len(rows) == MAX_LINES:
+            break
+    return compact(rows, max_lines=MAX_LINES)
+
+
+def _rows(content):
+    return _extract_rows(content)[0]
 
 
 def _icon(icon, facts):
@@ -227,17 +279,29 @@ def _grounded(text, kind, selected, allowed):
 
 
 def validate(content, selected, facts, key):
-    """Validate structure, privacy and markup while allowing veteran gameplay numbers and routes."""
-    rows = _rows(content)
-    rewrite = not 1 <= len(rows) <= MAX_LINES
+    """Validate structure, privacy and markup with tolerant JSON extraction and safe fallback."""
+    rows, dirty = _extract_rows(content)
+    rewrite = dirty or not 1 <= len(rows) <= MAX_LINES
     result = []
     for row in rows:
-        if (not isinstance(row, dict) or row.keys() != {"icon", "kind", "text"}
-                or row["kind"] not in ("fact", "advice")
-                or not isinstance(row["icon"], str) or not isinstance(row["text"], str)):
+        if isinstance(row, str):
+            rewrite = True
+            raw, icon_raw, kind = row, "army", "advice"
+        elif isinstance(row, dict):
+            if row.keys() != {"icon", "kind", "text"}:
+                rewrite = True
+            if "kind" in row and row["kind"] not in ("fact", "advice"):
+                rewrite = True
+                continue
+            kind = row.get("kind", "advice")
+            icon_raw = row.get("icon", "army")
+            raw = row.get("text")
+            if not isinstance(icon_raw, str) or not isinstance(raw, str):
+                rewrite = True
+                continue
+        else:
             rewrite = True
             continue
-        raw = row["text"]
         if private_text(raw) or (key and key in raw):
             rewrite = True
             continue
@@ -245,10 +309,13 @@ def validate(content, selected, facts, key):
         if not re.search(r"[\u3400-\u9fff]", text) or (key and key in text):
             rewrite = True
             continue
-        icon = _icon(row["icon"], facts)
+        icon = _icon(icon_raw, facts)
         result.append((icon or "army", text))
         if len(result) == MAX_LINES:
             break
     if not result:
+        fallback = _plain_fallback(content, key)
+        if fallback:
+            return fallback, True
         rewrite = True
     return compact(result, max_lines=MAX_LINES), rewrite

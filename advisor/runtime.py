@@ -1,9 +1,11 @@
 import json
+import math
 import os
 import re
 import threading
 import time
 import unicodedata
+from collections import Counter
 from pathlib import Path
 
 import codec_hoi
@@ -13,11 +15,13 @@ import pipe_client
 from .answer import MAX_LINES, MAX_LOCAL_LINES, compact, private_text
 from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach
+from .copilot.clausewitz import Block
 from .council import _LAWS
 from .dialogue import LOCAL_COMMAND, Desk
 from .facts import TAG, direct_experience, read_country
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
+from .materiel import CATEGORIES, FORMATIONS, RESOURCES as _MAT_RESOURCES, SUPPORT, active_efficiency, divisions, national
 from .observation import Observation, battle_lines, battle_topic, observe
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
@@ -95,6 +99,340 @@ SEE_ALT_LINES = [(ARMY, "没读清这场战斗的己方修正"), (ARMY, "展开�
 NO_SOURCES = [(ARMY, "上一条没有可核对的出处")]
 _EMPTY = object()
 DISCONNECT_PREFIXES = ("pipe unavailable", "cannot set message", "write failed", "read failed")
+_LOC_ENTRY = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]{0,127}):\d*\s*"([^"]{1,96})"', re.M)
+_LOC_COLOR = re.compile(r"§[A-Za-z0-9!]|\\n")
+_LOC_REF = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]{0,127})\$")
+_LABEL_FILES = (
+    "buildings_l_simp_chinese.yml",
+    "equipment_l_simp_chinese.yml",
+    "equip_naval_l_simp_chinese.yml",
+    "equip_air_l_simp_chinese.yml",
+    "research_l_simp_chinese.yml",
+    "unit_l_simp_chinese.yml",
+)
+_FALLBACK_LABELS = dict(CATEGORIES)
+_FALLBACK_LABELS.update({
+    "industrial_complex": "民用工厂", "arms_factory": "军用工厂", "dockyard": "海军船坞",
+    "infrastructure": "基础设施", "synthetic_refinery": "合成炼油厂", "fuel_silo": "储油罐",
+    "air_base": "空军基地", "naval_base": "海军基地", "supply_node": "补给中心",
+    "rail_way": "铁路", "bunker": "陆上要塞", "coastal_bunker": "海岸要塞",
+    "anti_air_building": "防空炮", "radar_station": "雷达站", "nuclear_reactor": "核反应堆",
+    "rocket_site": "火箭发射场", "dam": "水坝",
+    "convoy": "运输船", "convoy_1": "运输船",
+    "ship_hull_submarine": "潜艇", "ship_hull_light": "驱逐舰", "ship_hull_cruiser": "巡洋舰",
+    "ship_hull_heavy": "主力舰", "ship_hull_carrier": "航空母舰",
+    "submarine": "潜艇", "destroyer": "驱逐舰", "light_cruiser": "轻巡洋舰",
+    "heavy_cruiser": "重巡洋舰", "battle_cruiser": "战列巡洋舰", "battleship": "战列舰", "carrier": "航空母舰",
+    "small_plane_airframe": "轻型机身", "medium_plane_airframe": "中型机身", "large_plane_airframe": "重型机身",
+    "cv_small_plane_airframe": "舰载轻型机身",
+    "fighter_equipment": "战斗机", "cas_equipment": "近距支援机", "nav_bomber_equipment": "海军轰炸机",
+    "tac_bomber_equipment": "战术轰炸机", "strat_bomber_equipment": "战略轰炸机",
+    "heavy_fighter_equipment": "重型战斗机", "transport_plane_equipment": "运输机",
+    "light_tank_chassis": "轻型坦克", "medium_tank_chassis": "中型坦克", "heavy_tank_chassis": "重型坦克",
+    "modern_tank_chassis": "现代坦克", "mechanized_equipment": "机械化装备",
+    "armored_car_equipment": "装甲车", "motorized_rocket_equipment": "火箭炮车",
+    "railway_gun_equipment": "列车炮", "floating_harbor_equipment": "浮动港口",
+})
+_UNIT_SHORT = dict(FORMATIONS)
+_UNIT_SHORT.update({
+    "infantry": "步", "artillery_brigade": "炮", "artillery": "炮",
+    "anti_tank_brigade": "反坦", "anti_tank": "反坦", "anti_air_brigade": "防空", "anti_air": "防空",
+    "cavalry": "骑", "motorized": "摩步", "mechanized": "机步",
+    "light_armor": "轻坦", "medium_armor": "中坦", "heavy_armor": "重坦", "modern_armor": "现坦",
+    "mountaineers": "山地", "marine": "陆战", "paratrooper": "伞兵",
+    "bicycle_battalion": "自行车", "camelry": "骆驼", "irregular_infantry": "非正规步",
+    "militia": "民兵", "armored_car": "装甲车", "amphibious_mechanized": "两栖机步",
+    "amphibious_armor": "两栖坦", "rocket_artillery_brigade": "火箭炮", "mot_artillery_brigade": "摩炮",
+})
+_SUPPORT_SHORT = dict(SUPPORT)
+_SUPPORT_SHORT.update({
+    "engineer": "工兵连", "artillery": "支援炮", "logistics_company": "后勤连", "logistics": "后勤连",
+    "anti_air": "支援防空", "anti_tank": "支援反坦", "recon": "侦察连", "mot_recon": "摩侦",
+    "armored_car_recon": "装甲侦察", "light_tank_recon": "轻坦侦察", "signal_company": "通讯连",
+    "signal": "通讯连", "military_police": "宪兵连", "field_hospital": "野战医院",
+    "maintenance_company": "维修连", "flame_tank": "喷火坦", "medium_flame_tank": "喷火坦",
+    "light_flame_tank": "轻喷火坦", "heavy_flame_tank": "重喷火坦", "pioneer_support": "工兵连",
+    "rangers_support": "游骑兵", "super_heavy_artillery": "超重炮",
+})
+_STEP_PREFIX = re.compile(r"^(\d{1,2}[\.、])\s*(.*)$")
+_VERDICT_PREFIX = re.compile(r"^结论[:：]\s*(.*)$")
+
+
+def _clean_loc_value(text):
+    text = _LOC_COLOR.sub("", text)
+    return "".join(c for c in text if c.isprintable() and c not in MARKUP).strip()
+
+
+class _GameLabels:
+    """Lazy, thread-safe reader for HOI4 Simplified Chinese equipment/building/research labels."""
+
+    def __init__(self, game_dir):
+        self.game_dir = Path(game_dir) if game_dir else None
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._table = {}
+
+    def load(self):
+        if self._loaded:
+            return self._table
+        with self._lock:
+            if self._loaded:
+                return self._table
+            raw = {}
+            if self.game_dir is not None:
+                loc_dir = self.game_dir / "localisation" / "simp_chinese"
+                for filename in _LABEL_FILES:
+                    path = loc_dir / filename
+                    try:
+                        text = path.read_text(encoding="utf-8-sig", errors="replace")
+                    except OSError:
+                        continue
+                    for match in _LOC_ENTRY.finditer(text):
+                        key, val = match.group(1), match.group(2)
+                        if key.endswith(("_desc", "_short", "_plural")):
+                            continue
+                        if key not in raw:
+                            raw[key] = val
+            resolved = {}
+            for key, val in raw.items():
+                if "$" in val:
+                    val = _LOC_REF.sub(lambda m: raw.get(m.group(1), ""), val)
+                cleaned = _clean_loc_value(val)
+                if cleaned and len(cleaned) <= 24:
+                    resolved[key] = cleaned
+            self._table = resolved
+            self._loaded = True
+            return self._table
+
+    def name(self, key, default=""):
+        if not isinstance(key, str) or not key:
+            return default
+        table = self.load()
+        if key in table:
+            return table[key]
+        if key in _FALLBACK_LABELS:
+            return _FALLBACK_LABELS[key]
+        base = re.sub(r"_\d+$", "", key)
+        if base in table:
+            return table[base]
+        if base in _FALLBACK_LABELS:
+            return _FALLBACK_LABELS[base]
+        return default
+
+
+def _own_block(block, player):
+    if not isinstance(block, Block):
+        return False
+    return all(not block.values(k) or (player and block.get(k) == player) for k in ("owner", "country"))
+
+
+def _finite_num(value, low=0):
+    return type(value) in (int, float) and low <= value <= 1e12 and math.isfinite(value)
+
+
+def _line_shortage(line, player):
+    parts = []
+    for holder in line.blocks("resources"):
+        if not _own_block(holder, player):
+            continue
+        candidates = [holder] + [e.value for e in holder.entries()
+                                 if e.key is None and isinstance(e.value, Block) and _own_block(e.value, player)]
+        for rec in candidates:
+            res = rec.get("resource")
+            need = rec.get("need")
+            if res in _MAT_RESOURCES and _finite_num(need) and need > 0:
+                parts.append(f"{_MAT_RESOURCES[res]}{need:g}")
+    return "缺" + "/".join(parts[:2]) if parts else ""
+
+
+def _fmt_factories(active, req, unit):
+    if type(active) is int and active >= 0:
+        if type(req) is int and req >= 0 and req != active:
+            return f"{active}/{req}{unit}"
+        return f"{active}{unit}"
+    if type(req) is int and req >= 0:
+        return f"需{req}{unit}"
+    return ""
+
+
+def _extract_mil_lines(country, player, labels):
+    prod = country.block("production")
+    if prod is None or not _own_block(prod, player):
+        return []
+    out = []
+    for line in prod.blocks("military_lines"):
+        if not _own_block(line, player):
+            continue
+        eq = line.block("equipment")
+        eq_type = eq.get("type") if eq is not None and _own_block(eq, player) else None
+        arch = line.get("archetype")
+        title = labels.name(eq_type) or labels.name(arch) or "装备"
+        active = line.get("active_factories")
+        req = line.get("requested_factories")
+        fac = _fmt_factories(active, req, "厂")
+        notes = []
+        eff_block = line.block("factory_efficiencies")
+        eff = active_efficiency(active, eff_block.bare()) if eff_block is not None and _own_block(eff_block, player) else None
+        if eff is not None:
+            notes.append(f"效{round(eff)}%")
+        daily = line.get("daily_output")
+        if _finite_num(daily) and daily > 0:
+            notes.append(f"日{daily:g}")
+        short = _line_shortage(line, player)
+        if short:
+            notes.append(short)
+        suffix = f"({','.join(notes[:2])})" if notes else ""
+        if fac or suffix:
+            out.append(f"{title}: {fac}{suffix}")
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _extract_naval_lines(country, player, labels):
+    prod = country.block("production")
+    if prod is None or not _own_block(prod, player):
+        return []
+    out = []
+    for block_key, prefix in (("naval_lines", ""), ("ship_refit_lines", "改装")):
+        for line in prod.blocks(block_key):
+            if not _own_block(line, player):
+                continue
+            eq = line.block("equipment")
+            ship = line.block("ship")
+            candidates = (
+                eq.get("type") if eq is not None and _own_block(eq, player) else None,
+                line.get("archetype"),
+                ship.get("definition") if ship is not None and _own_block(ship, player) else None,
+                ship.get("type") if ship is not None and _own_block(ship, player) else None,
+                line.get("definition"),
+                line.get("type"),
+                line.get("ship"),
+            )
+            title = ""
+            for cand in candidates:
+                if isinstance(cand, str):
+                    title = labels.name(cand)
+                    if title:
+                        break
+            if not title:
+                title = "舰船改装" if prefix else "舰船"
+            elif prefix and not title.startswith(prefix):
+                title = prefix + title
+            fac = _fmt_factories(line.get("active_factories"), line.get("requested_factories"), "坞")
+            short = _line_shortage(line, player)
+            suffix = f"({short})" if short else ""
+            if fac or suffix:
+                out.append(f"{title}: {fac}{suffix}")
+            if len(out) >= 10:
+                return out
+    return out
+
+
+def _extract_construction(country, player, labels):
+    prod = country.block("production")
+    if prod is None or not _own_block(prod, player):
+        return []
+    general = prod.block("general_lines")
+    if general is None or not _own_block(general, player):
+        return []
+    grouped = {}
+    for entry in general.entries():
+        if entry.key != "building" or entry.operator != "=" or not isinstance(entry.value, Block):
+            continue
+        row = entry.value
+        if not _own_block(row, player):
+            continue
+        btype = row.get("type")
+        title = labels.name(btype) if isinstance(btype, str) else ""
+        if not title:
+            title = "建筑"
+        is_repair = row.get("repair") == "yes"
+        key = (("修复" + title) if is_repair else title)
+        active = row.get("active_factories")
+        fac = active if type(active) is int and active >= 0 else 0
+        prev_fac, prev_cnt = grouped.get(key, (0, 0))
+        grouped[key] = (prev_fac + fac, prev_cnt + 1)
+    out = []
+    for title, (fac, cnt) in list(grouped.items())[:8]:
+        if fac > 0:
+            out.append(f"{title}: {fac}厂({cnt}处)")
+        else:
+            out.append(f"{title}: 排队{cnt}处")
+    return out
+
+
+def _extract_research(country, player, labels):
+    tech = country.block("technology")
+    slots = None
+    if tech is not None and _own_block(tech, player):
+        slots = tech.block("slots")
+    if slots is None:
+        slots = country.block("research") or country.block("research_status")
+    if slots is None or not _own_block(slots, player):
+        return []
+    out = []
+    for key, item in slots.children():
+        if not _own_block(item, player):
+            continue
+        tech_id = item.get("technology") if isinstance(item.get("technology"), str) else key
+        if not isinstance(tech_id, str) or tech_id.lower() in ("empty", "none"):
+            continue
+        title = labels.name(tech_id) or _plain(tech_id)
+        if not title:
+            continue
+        prog = item.get("progress")
+        if _finite_num(prog) and 0 < prog <= 100:
+            pct = round(prog * 100) if prog <= 1 else round(prog)
+            out.append(f"{title}({pct}%)")
+        else:
+            out.append(title)
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _extract_equipment_stock(country, labels):
+    stocks = national(country)
+    rows = []
+    for arch, stock in stocks.items():
+        if stock is None:
+            continue
+        title = labels.name(arch)
+        if not title:
+            continue
+        net = ""
+        if stock.net is not None and stock.net != 0:
+            sign = "+" if stock.net > 0 else ""
+            net = f"(日净{sign}{stock.net:g})"
+        if stock.shortage is not None and stock.shortage > 0:
+            rows.append((0, -stock.shortage, f"{title}: 缺{int(round(stock.shortage))}{net}"))
+        elif stock.amount is not None:
+            rows.append((1, -stock.amount, f"{title}: 库{int(round(stock.amount))}{net}"))
+    rows.sort(key=lambda item: (item[0], item[1]))
+    return [text for _, _, text in rows[:10]]
+
+
+def _extract_army_composition(country, labels):
+    divs, _ = divisions(country)
+    if not divs:
+        return []
+    counts = Counter()
+    for div in divs:
+        parts = []
+        if div.regiments:
+            for unit, cnt in div.regiments.most_common(3):
+                uname = _UNIT_SHORT.get(unit) or labels.name(unit)
+                if uname:
+                    parts.append(f"{uname}×{cnt}")
+        if div.support:
+            sup = [_SUPPORT_SHORT.get(s) or labels.name(s) for s in div.support]
+            sup = [s for s in sup if s][:2]
+            if sup:
+                parts.append("+".join(sup))
+        if parts:
+            counts["+".join(parts)] += 1
+    return [f"{comp}: {cnt}师" for comp, cnt in counts.most_common(8)]
 
 
 class Disconnected(Exception):
@@ -174,6 +512,7 @@ class Session:
         self.game_dir = None
         self.focus = None
         self.desk = None
+        self.labels = None
         self.icons = {}
         self.pid = None
         self.encoding = "utf-8"
@@ -239,6 +578,7 @@ class Session:
             self.icons = {}
         self.focus = self._focus_factory(self.game_dir) if self._focus_factory else None
         self.desk = Desk(self.game_dir)
+        self.labels = _GameLabels(self.game_dir)
         self.supported = status.get("supported") is True
         self.exe = exe
         self.close_capture()
@@ -551,6 +891,22 @@ class Session:
                 enriched["active_laws"] = laws[:4]
             if spirits:
                 enriched["active_spirits"] = spirits
+        if country is not None and player:
+            labels = self.labels or _GameLabels(self.game_dir)
+            for key, fn in (
+                ("mil_lines", lambda: _extract_mil_lines(country, player, labels)),
+                ("naval_lines", lambda: _extract_naval_lines(country, player, labels)),
+                ("construction_queue", lambda: _extract_construction(country, player, labels)),
+                ("active_research", lambda: _extract_research(country, player, labels)),
+                ("equipment_stock", lambda: _extract_equipment_stock(country, labels)),
+                ("army_composition", lambda: _extract_army_composition(country, labels)),
+            ):
+                try:
+                    items = fn()
+                except Exception:
+                    items = []
+                if items:
+                    enriched[key] = items
         return enriched
 
     def _guard(self, frame, facts, local, player):
@@ -927,15 +1283,21 @@ class Session:
             self.written[key] = text
 
     def warmup(self):
-        """Preload static focus/council rules and TLS certs in background so first replies are instant."""
+        """Preload static focus/council rules, Chinese labels, and TLS certs in background."""
         focus = self.focus
         desk = self.desk
+        labels = self.labels
 
         def _work():
             try:
                 warmup_tls()
             except Exception:
                 pass
+            if labels is not None:
+                try:
+                    labels.load()
+                except Exception:
+                    pass
             if focus is not None and hasattr(focus, "warmup"):
                 try:
                     focus.warmup()
@@ -953,21 +1315,37 @@ class Session:
         parts = list(self.notice)
         for index, (asked, answers) in enumerate(self.history):
             if index > 0:
+                parts.append("")
                 parts.append(ROUND_SEPARATOR)
+                parts.append("")
             parts.append("你：" + asked)
             parts.extend(answers)
         self._write(KEY_LOG, "\\n".join(parts))
 
+    def _format_body(self, body):
+        verdict = _VERDICT_PREFIX.match(body)
+        if verdict and verdict.group(1):
+            return "§Y结论：§!" + verdict.group(1)
+        match = _STEP_PREFIX.match(body)
+        if match:
+            return "§Y%s§! %s" % (match.group(1), match.group(2)) if match.group(2) else body
+        return body
+
     def _render(self, icon, body, player):
+        styled = self._format_body(body)
         if icon.startswith("flag:"):
             tag = icon[5:]
-            return "@%s %s" % (tag, body) if player and tag == player else body
+            return "@%s %s" % (tag, styled) if player and tag == player else styled
         name = self.icons.get(icon) or self.icons.get(ARMY)
-        return "%s%s %s" % (POUND, name, body) if name else body
+        return "%s%s %s" % (POUND, name, styled) if name else styled
 
     def _push_round(self, question, lines, player):
         asked = question if len(question) <= MAX_ASKED else question[:MAX_ASKED - 1] + "…"
-        rendered = [self._render(icon, text, player) for icon, text in lines]
+        rendered = []
+        for idx, (icon, text) in enumerate(lines):
+            if idx == 1 and _VERDICT_PREFIX.match(lines[0][1]) and _STEP_PREFIX.match(text):
+                rendered.append("")
+            rendered.append(self._render(icon, text, player))
         self.history.insert(0, (asked, rendered))
         del self.history[HISTORY_ROUNDS:]
         self._write_log()

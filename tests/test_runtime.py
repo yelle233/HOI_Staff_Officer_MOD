@@ -846,6 +846,40 @@ def test_alert_bubble_shows_active_alert_and_clears_when_resolved(tmp_path):
     assert ctx.client.log_values("AI_ADVISOR_ALERT")[-1] == ""
 
 
+def test_enriched_country_details_and_structured_reply_formatting(tmp_path):
+    rich = country_text(
+        'production={'
+        ' military_lines={ archetype=infantry_equipment active_factories=6 requested_factories=8 '
+        '   factory_efficiencies={ 50 50 50 50 50 50 } daily_output=42 resources={ { resource=steel need=2 } } }'
+        ' naval_lines={ equipment={ type=ship_hull_submarine_2 } active_factories=4 requested_factories=4 }'
+        ' naval_lines={ archetype=convoy active_factories=2 requested_factories=2 }'
+        ' general_lines={ building={ type=industrial_complex active_factories=15 } building={ type=arms_factory active_factories=0 } }'
+        ' equipments={ equipment={ archetype=infantry_equipment amount=100 shortage=800 net_daily=30 } }'
+        '} '
+        'research_slot=2 technology={ slots={ basic_machine_tools={ progress=0.45 } empty={} } } '
+        'units={ division={ id=1 name="secret custom name" regiments={ infantry={} infantry={} artillery={} } support={ engineer={} } } }'
+    )
+    reply_json = json.dumps({"lines": [
+        {"icon": "army", "kind": "advice", "text": "结论：船坞分配偏散，优先补潜艇"},
+        {"icon": "civ_factory", "kind": "advice", "text": "1. 潜艇提到6坞"},
+        {"icon": "mil_factory", "kind": "advice", "text": "2. 步枪补齐2个军工"},
+    ]}, ensure_ascii=False)
+    ctx = make(tmp_path, profile=True, countries={"GER": rich}, model=reply_json)
+    ask(ctx, "我现在船坞和军工分配合理吗")
+    sent = json.loads(ctx.sent[-1][-1]["content"])["本国摘要"]
+    assert any("潜艇" in s and "4坞" in s for s in sent["naval_lines"])
+    assert any("运输船" in s and "2坞" in s for s in sent["naval_lines"])
+    assert any("步兵装备" in s and "6/8厂" in s for s in sent["mil_lines"])
+    assert any("民用工厂" in s and "15厂" in s for s in sent["construction_queue"])
+    assert any("basic_machine_tools" in s and "45%" in s for s in sent["active_research"])
+    assert any("步兵装备" in s and "缺800" in s for s in sent["equipment_stock"])
+    assert any("步×2" in s and "1师" in s for s in sent["army_composition"])
+    assert "secret custom name" not in str(sent)
+    shown = ctx.client.last_log()
+    assert "§Y结论：§!船坞分配偏散" in shown
+    assert "\\n\\n" in shown and "§Y1.§! 潜艇提到6坞" in shown
+
+
 def test_alert_list_refreshes_on_request(tmp_path):
     ctx = make(tmp_path, countries={"GER": country_text(NO_ALERTS_TEXT)})
     ctx.countries["GER"] = country_text("fuel_status={fuel=10 max_fuel=100}")

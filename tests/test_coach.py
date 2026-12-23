@@ -101,6 +101,20 @@ def test_veteran_routes_with_gameplay_numbers_and_long_lines_pass_without_rewrit
     assert "9步1炮" in str(result) and "50政治点" in str(result)
 
 
+def test_tolerant_json_and_plain_text_fallback_keep_real_answer_on_second_try():
+    prose_json = '好的，分析如下：\n{"lines":[{"text":"结论：10船坞偏散"},{"icon":"civ_factory","text":"1. 集中造潜艇"}]}\n供参考'
+    coach, send, _ = session(prose_json, prose_json)
+    result = coach.ask("我现在船坞分配合理吗", FACTS, LOCAL)
+    assert send.call_count == 2
+    assert result == [("army", "结论:10船坞偏散"), ("civ_factory", "1. 集中造潜艇")]
+
+    plain = "结论：船坞建议集中潜艇和运输船\n- 1. 潜艇分配6个船坞\n- 2. 运输船留2个船坞"
+    coach2, send2, _ = session(plain, plain)
+    result2 = coach2.ask("我现在船坞分配合理吗", FACTS, LOCAL)
+    assert send2.call_count == 2
+    assert len(result2) == 3 and "潜艇分配6个船坞" in result2[1][1]
+
+
 def test_after_rewrite_replace_only_bad_icons_and_keep_only_safe_rows_in_order():
     bad = reply(line("看本国", "flag:GER"), line("本国国策", "focus:GER_now"),
                 line("已走国策", "focus:GER_first"), line("其他", "flag:FRA"))

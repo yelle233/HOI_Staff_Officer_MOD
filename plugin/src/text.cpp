@@ -40,6 +40,7 @@ struct U32String {
 const size_t kEbBufferOffset = 0x80;
 const size_t kEbTextOffset = 0x80 + 0x30;
 const size_t kItbParentOffset = 0x88;
+const size_t kContainerGuiObjOffset = 0x30;
 const size_t kItbTextOffset = 0x110;
 const size_t kVtableShowSlot = 0x78;
 const size_t kVtableHideSlot = 0x80;
@@ -212,17 +213,19 @@ void CallBoxName(void* p) {
 void SyncAlertBubbleInGuard(void* box, bool show) {
     void* parent = *(void**)((uint8_t*)box + kItbParentOffset);
     if (!parent) return;
-    void** vt = *(void***)parent;
+    // CInstantTextBox::m_pParent points to CContainerWindow (+0x0); its CGuiObject base sits at +0x30.
+    void* parentGui = (uint8_t*)parent + kContainerGuiObjOffset;
+    void** vt = *(void***)parentGui;
     if (!vt) return;
     auto getName = (const MsvcString*(__fastcall*)(void*))vt[kVtableNameSlot / 8];
     if (!core::InText((void*)getName)) return;
-    const MsvcString* pname = getName(parent);
+    const MsvcString* pname = getName(parentGui);
     if (!pname || pname->size != sizeof(kAlertBubble) - 1) return;
     const char* ptr = pname->cap > 15 ? pname->ptr : pname->buf;
     if (memcmp(ptr, kAlertBubble, pname->size) != 0) return;
     auto toggleFn = (void(__fastcall*)(void*))vt[(show ? kVtableShowSlot : kVtableHideSlot) / 8];
     if (!core::InText((void*)toggleFn)) return;
-    toggleFn(parent);
+    toggleFn(parentGui);
 }
 
 struct AlertBubbleSync {
