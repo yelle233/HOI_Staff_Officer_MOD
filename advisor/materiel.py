@@ -1,6 +1,7 @@
 """Local readers for the current country: divisions, templates, orders, production lines and stock. Nothing is kept."""
 
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
 
@@ -128,9 +129,9 @@ class Division:
     support: Counter | None
 
 
-def divisions(country):
+def divisions(country, tag=None):
     """Divisions with a unique typed or direct identity, and how many were refused."""
-    tag = _one(country, "tag")
+    tag = tag or _one(country, "tag")
     units = _single(country, "units", tag)
     raw = _children(units, "division", tag)
     keys = Counter(identity(d, tag) for d in raw)
@@ -198,9 +199,9 @@ class Stock:
     net: float | None
 
 
-def national(country):
+def national(country, tag=None):
     """Archetype -> national stock. A record with its own identity is a variant, never national stock."""
-    tag = _one(country, "tag")
+    tag = tag or _one(country, "tag")
     production = _single(country, "production", tag)
     holder = _single(production, "equipments", tag)
     result = {}
@@ -215,9 +216,9 @@ def national(country):
     return result
 
 
-def variants(country):
+def variants(country, tag=None):
     """Exact typed equipment variant -> amount. A repeated key is unknown."""
-    tag = _one(country, "tag")
+    tag = tag or _one(country, "tag")
     production = _single(country, "production", tag)
     holder = _single(production, "equipments", tag)
     result = {}
@@ -226,6 +227,63 @@ def variants(country):
         if key is None:
             continue
         result[key] = None if key in result else _num(_one(row, "amount"))
+    return result
+
+
+def line_variant(line, tag):
+    return _ref(_one(line, "equipment_variant_index"), tag)
+
+
+def _product_tokens(row, tag, *, naval=False):
+    eq = _single(row, "equipment", tag)
+    values = [_one(eq, "type"), _one(row, "type"), _one(row, "archetype")]
+    if naval:
+        ship = _single(row, "ship", tag)
+        values.extend((_one(ship, "definition"), _one(ship, "type"), _one(row, "definition"), _one(row, "ship")))
+    return {value for value in values if isinstance(value, str) and value}
+
+
+def _product(known):
+    """'' when no source labels the key, None when labels conflict; a bare family yields to its single numbered version."""
+    if not known:
+        return ""
+    if len(known) == 1:
+        return next(iter(known))
+    numbered = [token for token in known if re.search(r"_\d+$", token)]
+    bases = {re.sub(r"_\d+$", "", token) for token in known}
+    return numbered[0] if len(known) == 2 and len(numbered) == 1 and len(bases) == 1 else None
+
+
+def variant_types(country, tag):
+    """Exact typed variant key -> equipment token, '' if unlabelled, None if the evidence conflicts."""
+    tokens, stock, designs = {}, Counter(), Counter()
+
+    def note(key, token):
+        if key is not None:
+            tokens.setdefault(key, set()).add(token)
+
+    holder = _single(country, "equipments", tag)
+    for entry in holder.entries() if holder is not None else []:
+        if entry.key and entry.operator == "=" and isinstance(entry.value, Block) and _own(entry.value, tag):
+            key = _ref(_one(entry.value, "id"), tag)
+            designs[key] += 1
+            note(key, entry.key)
+    production = _single(country, "production", tag)
+    for row in _children(_single(production, "equipments", tag), "equipment", tag):
+        key = identity(row, tag)
+        if key is not None:
+            stock[key] += 1
+            tokens.setdefault(key, set()).update(_product_tokens(row, tag))
+    for block_key in ("military_lines", "naval_lines", "ship_refit_lines"):
+        for line in _children(production, block_key, tag):
+            key = line_variant(line, tag)
+            if key is not None:
+                tokens.setdefault(key, set()).update(
+                    _product_tokens(line, tag, naval=block_key != "military_lines"))
+    result = {}
+    for key, values in tokens.items():
+        known = {value for value in values if value}
+        result[key] = None if stock[key] > 1 or designs[key] > 1 else _product(known)
     return result
 
 
@@ -264,15 +322,20 @@ def lines(country):
     production = _single(country, "production", tag)
     raw = _children(production, "military_lines", tag)
     keys = Counter(identity(line, tag) for line in raw)
+    types = variant_types(country, tag)
     result = []
     for number, line in enumerate(raw, 1):
         key = identity(line, tag)
         if key is not None and keys[key] > 1:
             key = None
+        variant = line_variant(line, tag)
+        if variant in types and types[variant] is None:
+            variant = None
         arch = _one(line, "archetype")
         if not isinstance(arch, str):
             eq_block = _single(line, "equipment", tag)
             eq_type = _one(eq_block, "type") if eq_block is not None else None
+            eq_type = eq_type if isinstance(eq_type, str) else types.get(variant) or None
             if isinstance(eq_type, str):
                 base = eq_type.rsplit("_", 1)[0] if eq_type.rsplit("_", 1)[-1].isdigit() else eq_type
                 arch = base if base in CATEGORIES else eq_type
@@ -283,5 +346,5 @@ def lines(country):
             active if type(active) is int and active >= 0 else None,
             requested if type(requested) is int and requested >= 0 else None,
             active_efficiency(active, values.bare() if values is not None else []),
-            _resources(line, tag), _num(_one(line, "daily_output")), _ref(_one(line, "equipment_variant_index"), tag)))
+            _resources(line, tag), _num(_one(line, "daily_output")), variant))
     return result

@@ -140,6 +140,27 @@ class _Rule:
     modifiers: tuple[str, ...] = ()
 
 
+def game_texts(game, folder, suffix):
+    """Bounded, symlink-free reads of one game folder. Yields decoded text, skipping unreadable files."""
+    directory = game / folder
+    if directory.is_symlink() or directory.parent.is_symlink():
+        return
+    budget = 48 << 20
+    for path in islice(directory.glob("*." + suffix), 1024):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                data = stream.read((3 << 20) + 1)
+            budget -= len(data)
+            if budget < 0:
+                return
+            if len(data) <= 3 << 20:
+                yield data.decode("utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+
+
 class _Rules:
     """Index direct definitions, never nested triggers or initial skills."""
 
@@ -152,23 +173,7 @@ class _Rules:
         self._characters = None
 
     def _files(self, folder, suffix):
-        directory = self.game / folder
-        if directory.is_symlink() or directory.parent.is_symlink():
-            return
-        budget = 48 << 20
-        for path in islice(directory.glob("*." + suffix), 1024):
-            try:
-                if path.is_symlink() or not path.is_file():
-                    continue
-                with path.open("rb") as stream:
-                    data = stream.read((3 << 20) + 1)
-                budget -= len(data)
-                if budget < 0:
-                    return
-                if len(data) <= 3 << 20:
-                    yield data.decode("utf-8-sig")
-            except (OSError, UnicodeError):
-                continue
+        return game_texts(self.game, folder, suffix)
 
     @property
     def titles(self):

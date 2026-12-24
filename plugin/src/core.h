@@ -52,18 +52,30 @@ class SubmitGate {
 public:
     void Edited() { state_.store(Armed); }
     void Cancel() { state_.store(Idle); }
-    void Enter(bool composing, bool repeated) {
-        if (composing || repeated) return;
+    bool Enter(bool composing, bool repeated) {
+        if (repeated) return held_;
         int expected = Armed;
-        state_.compare_exchange_strong(expected, Pending);
+        held_ = !composing && state_.compare_exchange_strong(expected, Pending);
+        return held_;
     }
     bool Take() {
         int expected = Pending;
         return state_.compare_exchange_strong(expected, Idle);
     }
+    bool Held() const { return held_; }
+    bool Release() {
+        const bool owned = held_;
+        held_ = false;
+        return owned;
+    }
+    void LostFocus() {
+        Cancel();
+        Release();
+    }
 private:
     enum { Idle, Armed, Pending };
     std::atomic<int> state_{Idle};
+    bool held_ = false;
 };
 
 template <class T>

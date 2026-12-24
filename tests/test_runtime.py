@@ -298,13 +298,13 @@ def test_unreadable_markers_fall_back_to_literal_newline_and_utf8(tmp_path):
 # ---------------------------------------------------------------- icons
 
 
-def test_icons_use_exact_mapping_and_fallback_to_army(tmp_path):
+def test_icons_follow_their_meaning_and_never_fall_back_to_army(tmp_path):
     rows = [("focus", "advice", "推进国策"), ("railway", "advice", "修铁路"), ("fuel", "advice", "补充燃料")]
     ctx = make(tmp_path, profile=True, model=model_reply(*rows))
     ask(ctx, "问题")
     text = ctx.client.last_log()
     assert "£pol_idea 推进国策" in text
-    assert "£army_experience 修铁路" in text
+    assert "£army_experience" not in text and "修铁路" in text
     assert "£fuel_texticon 补充燃料" in text
     assert "random" not in text
 
@@ -839,7 +839,7 @@ def test_alert_bubble_shows_active_alert_and_clears_when_resolved(tmp_path):
     ctx.clock.t = 10
     ctx.session.step()
     bubble = ctx.client.log_values("AI_ADVISOR_ALERT")[-1]
-    assert "【紧急(3)】" in bubble and "投降进度" in bubble
+    assert "【紧急1/3】" in bubble and "投降进度" in bubble
     ctx.countries["GER"] = country_text(RESOLVED_TEXT)
     ctx.clock.t = 15
     ctx.session.step()
@@ -894,16 +894,18 @@ def test_llm_first_mode_routes_directly_to_llm_with_local_intel_and_offline_fall
     ctx = make(tmp_path, profile=True, countries={"GER": rich}, focus=fake_focus, model=reply_json)
     ctx.session.llm_first = True
 
-    # Focus-matching question, line-listing question, and direct-metric question ALL go straight to LLM.
-    for q in ("吞并奥地利怎么走", "生产线效率", "指挥点有多少"):
+    # Focus-matching and line-listing questions go straight to LLM; a direct metric stays local.
+    for q in ("吞并奥地利怎么走", "生产线效率"):
         ask(ctx, q)
-    assert ctx.coach.asks == 3
+    assert ctx.coach.asks == 2
     sent_focus = json.loads(ctx.sent[0][-1]["content"])["本国摘要"]
     assert "前置：重进莱茵兰，耗时70天" in sent_focus.get("local_intel", [])
     assert not any("未找到" in s for s in sent_focus.get("local_intel", []))
     sent_line = json.loads(ctx.sent[1][-1]["content"])["本国摘要"]
     assert any("效率60%" in s for s in sent_line.get("local_intel", []))
     assert "§Y结论：§!先走完莱茵兰再接工业线" in ctx.client.last_log()
+    ask(ctx, "指挥点有多少")
+    assert ctx.coach.asks == 2 and "指挥点数35" in ctx.client.last_log()
 
     # Offline (no profile): falls back cleanly to local rules.
     offline = make(tmp_path / "offline", profile=False, countries={"GER": rich},
@@ -1154,7 +1156,7 @@ def test_help_is_portable_and_exits_zero():
 def test_check_imports_runtime_and_settings_without_game():
     result = run_module("--check")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "随军参谋 0.4.0 OK" in result.stdout
+    assert "随军参谋 0.4.1 OK" in result.stdout
 
 
 def test_check_fails_when_setup_page_is_missing(monkeypatch, capsys, tmp_path):
@@ -2013,8 +2015,10 @@ def test_direct_supply_stock_and_line_measurements_are_local_and_fresh(tmp_path)
     assert "42%" in newest(ctx) and not ctx.sent and not ctx.coach.asks
 
 
-def test_goal_never_shared(tmp_path):
+@pytest.mark.parametrize("llm_first", [False, True])
+def test_goal_never_shared(tmp_path, llm_first):
     ctx = make(tmp_path, profile=True)
+    ctx.session.llm_first = llm_first
     ask(ctx, "这局我想发展装甲部队")
     ask(ctx, "下一步做什么")
     assert not ctx.sent and "燃料" in newest(ctx)
@@ -2126,11 +2130,13 @@ def test_desk_failure_never_falls_back_to_chat(tmp_path, monkeypatch):
     assert "本次明细无法核对" in newest(ctx) and not ctx.sent and not ctx.session.sources
 
 
-def test_comparison_is_anonymous_then_normal_chat_has_no_private_context(tmp_path):
+@pytest.mark.parametrize("llm_first", [False, True])
+def test_comparison_is_anonymous_then_normal_chat_has_no_private_context(tmp_path, llm_first):
     from advisor.readiness import ACTIONS
 
     body = CHAIN.replace('name="三师"', 'name="紫鹭" location=934311').replace("id=47", 'name="青松" id=856711')
     ctx = comparing(tmp_path, "check", body, log=MULTI)
+    ctx.session.llm_first = llm_first
     ask(ctx, "这局我想发展装甲部队")
     ask(ctx, "紫鹭的补给")
     assert not ctx.sent
@@ -2327,3 +2333,725 @@ def test_a_short_name_does_not_hijack_ordinary_questions_but_explicit_ones_stay_
     ask(ctx, "一的装备呢")
     ask(ctx, "甲接下来呢")
     assert len(ctx.sent) == sent and "请说明" in newest(ctx)
+
+
+def test_stacked_bubble_rotates(tmp_path):
+    ctx = make(tmp_path, countries={"GER": THREE_ALERTS})
+    ask(ctx, "紧急提示")
+    for second, pos, label in [(0, 1, "投降进度"), (4.99, 1, "投降进度"), (5, 2, "燃料库存"),
+                               (10, 3, "国策天数"), (15, 1, "投降进度")]:
+        ctx.clock.t = second
+        ctx.session.step()
+        text = ctx.client.log_values(runtime.KEY_ALERT)[-1]
+        assert f"{pos}/3" in text and label in text
+    assert not ctx.sent
+
+
+def test_a_changed_value_with_the_same_alerts_keeps_the_rotation(tmp_path):
+    ctx = make(tmp_path, countries={"GER": THREE_ALERTS})
+    ask(ctx, "紧急提示")
+    ctx.clock.t = 5
+    ctx.session.step()
+    ctx.countries["GER"] = THREE_ALERTS.replace("fuel=10", "fuel=9")
+    ctx.clock.t = 10
+    ctx.session.step()
+    assert "3/3" in ctx.client.log_values(runtime.KEY_ALERT)[-1]
+
+
+def test_a_membership_change_restarts_at_the_first_alert(tmp_path):
+    ctx = make(tmp_path, countries={"GER": THREE_ALERTS})
+    ask(ctx, "紧急提示")
+    ctx.clock.t = 5
+    ctx.session.step()
+    ctx.countries["GER"] = "surrender_progress=0.95 fuel_status={fuel=80 max_fuel=100} focus={ progress=12 }"
+    ctx.clock.t = 10
+    ctx.session.step()
+    text = ctx.client.log_values(runtime.KEY_ALERT)[-1]
+    assert "1/2" in text and "投降进度" in text
+
+
+def test_one_remaining_alert_has_no_rotation_prefix_and_cleared_alerts_restart(tmp_path):
+    ctx = make(tmp_path, countries={"GER": THREE_ALERTS})
+    ask(ctx, "紧急提示")
+    ctx.countries["GER"] = "surrender_progress=0.95 fuel_status={fuel=80 max_fuel=100} focus={ progress=0 }"
+    ctx.clock.t = 5
+    ctx.session.step()
+    text = ctx.client.log_values(runtime.KEY_ALERT)[-1]
+    assert "【紧急】" in text and "/" not in text
+    ctx.countries["GER"] = RESOLVED_TEXT
+    ctx.clock.t = 10
+    ctx.session.step()
+    assert ctx.client.log_values(runtime.KEY_ALERT)[-1] == ""
+    ctx.countries["GER"] = THREE_ALERTS
+    ctx.clock.t = 20
+    ctx.session.step()
+    assert "1/3" in ctx.client.log_values(runtime.KEY_ALERT)[-1]
+
+
+VARIANT_BODY = (
+    'units={division={id={id=19 type=51} name="秘密名字" equipment={equipment={archetype=infantry_equipment amount=760 required=1000}}}} '
+    'production={ military_lines={ archetype=infantry_equipment active_factories=6 requested_factories=8 '
+    '  equipment_variant_index={id=1058 type=70} } '
+    '  naval_lines={ equipment={ type=ship_hull_submarine_2 } active_factories=3 requested_factories=3 } '
+    '  general_lines={ building={ type=industrial_complex active_factories=15 } } '
+    '  equipments={ equipment={id={id=1058 type=70} type=infantry_equipment amount=25} '
+    '               equipment={archetype=infantry_equipment amount=25 shortage=90 net_daily=0} } } '
+    'technology={ slots={ basic_machine_tools={ progress=0.45 } } }'
+)
+
+
+def llm_summary(ctx):
+    return json.loads(ctx.sent[-1][-1]["content"])["本国摘要"]
+
+
+def test_llm_summary_names_variant_stock_and_lines_without_raw_ids(tmp_path):
+    reply = model_reply(("army", "advice", "检查产线"))
+    ctx = comparing(tmp_path, reply, VARIANT_BODY)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    summary = llm_summary(ctx)
+    assert any("步兵装备" in s and "6/8厂" in s for s in summary["mil_lines"])
+    assert any("潜艇" in s and "3坞" in s for s in summary["naval_lines"])
+    assert any("步兵装备变体库存25" in s for s in summary["equipment_stock"])
+    assert any("库25" in s and "缺90" in s and "日净0" in s for s in summary["equipment_stock"])
+    assert any("民用工厂" in s and "15厂" in s for s in summary["construction_queue"])
+    assert "1058" not in str(summary) and "秘密名字" not in str(summary)
+
+
+def test_unmapped_duplicate_and_foreign_variants_are_unrecognized_never_guessed(tmp_path):
+    body = (
+        'production={ '
+        '  military_lines={ active_factories=2 requested_factories=2 equipment_variant_index={id=777 type=70} } '
+        '  military_lines={ active_factories=4 requested_factories=4 equipment_variant_index={id=1058 type=70} } '
+        '  equipments={ equipment={id={id=1058 type=70} type=infantry_equipment amount=11} '
+        '               equipment={id={id=1058 type=70} type=infantry_equipment amount=12} '
+        '               equipment={owner=FRA id={id=2001 type=70} type=infantry_equipment amount=99} } }'
+    )
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    summary = llm_summary(ctx)
+    assert any("未识别型号" in s for s in summary["mil_lines"])
+    assert "777" not in str(summary) and "1058" not in str(summary) and "2001" not in str(summary)
+    assert not any("变体库存11" in s or "变体库存12" in s or "变体库存99" in s for s in summary.get("equipment_stock", []))
+
+
+def test_nested_building_template_names_the_construction_row(tmp_path):
+    body = 'production={ general_lines={ building={ active_factories=15 building={ template=industrial_complex } } } }'
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "工厂")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的民用工厂怎么样")
+    assert any("民用工厂" in s and "15厂" in s for s in llm_summary(ctx)["construction_queue"])
+
+
+def test_a_country_level_equipment_key_names_an_id_only_line(tmp_path):
+    body = ('equipments={ infantry_equipment={id={id=1058 type=70}} } '
+            'production={ military_lines={ active_factories=6 requested_factories=8 equipment_variant_index={id=1058 type=70} } }')
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对产线")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的产线怎么样")
+    summary = llm_summary(ctx)
+    assert any("步兵装备" in s and "6/8厂" in s for s in summary["mil_lines"])
+    assert "1058" not in str(summary)
+
+
+TYPED_ONLY_BODY = (
+    'production={military_lines={equipment_variant_index={id=1058 type=70} active_factories=6} '
+    'naval_lines={equipment_variant_index={id=1059 type=70} active_factories=3} '
+    'equipments={equipment={id={id=1058 type=70} type=infantry_equipment_1 amount=120} '
+    'equipment={id={id=1059 type=70} type=ship_hull_submarine_2 amount=7}}}'
+)
+
+
+def test_typed_only_matching_structure_names_stock_and_lines(tmp_path):
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), TYPED_ONLY_BODY)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    summary = llm_summary(ctx)
+    assert any("步兵装备" in s and "6厂" in s and "变体库存120" in s for s in summary["mil_lines"])
+    assert any("潜艇" in s and "3坞" in s and "变体库存7" in s for s in summary["naval_lines"])
+    assert "1058" not in str(summary) and "1059" not in str(summary)
+
+
+def test_duplicate_designs_and_duplicate_owners_never_name_a_line(tmp_path):
+    body = (
+        'equipments={ infantry_equipment={id={id=1058 type=70}} infantry_equipment={id={id=1058 type=70}} } '
+        'production={ military_lines={ equipment_variant_index={id=1058 type=70} active_factories=6 } '
+        '}'
+    )
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的产线分配怎么样")
+    summary = llm_summary(ctx)
+    assert any("第1条未识别型号" in s and "6厂" in s for s in summary["mil_lines"])
+    assert not any("步兵装备" in s for s in summary["mil_lines"])
+
+
+def test_a_stock_only_tagged_country_reaches_the_summary_with_its_tag(tmp_path):
+    body = "production={ equipments={ equipment={archetype=infantry_equipment amount=40} } }"
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "库存够")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存怎么样")
+    summary = llm_summary(ctx)
+    assert summary["tag"] == "GER" and any("库40" in s for s in summary["equipment_stock"])
+
+
+def test_omitted_military_rows_are_reported_not_silently_dropped(tmp_path):
+    lines = " ".join("military_lines={ archetype=infantry_equipment active_factories=1 requested_factories=1 }"
+                     for _ in range(14))
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "产线")), "production={ " + lines + " }")
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的产线怎么样")
+    summary = llm_summary(ctx)
+    assert len(summary["mil_lines"]) == 12 and summary["mil_lines_omitted"] == 2
+
+
+def test_unknown_construction_factories_are_not_reported_as_queued(tmp_path):
+    body = "production={ general_lines={ building={ type=industrial_complex } } }"
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "工厂")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的民用工厂怎么样")
+    rows = llm_summary(ctx)["construction_queue"]
+    assert any("民用工厂" in s and "投入未知" in s for s in rows)
+    assert not any("排队" in s for s in rows)
+
+
+def test_research_labels_with_unsafe_shapes_are_not_displayed(tmp_path):
+    body = "technology={ slots={ basic_machine_tools={ progress=0.45 } Bad_Label={ progress=0.1 } } }"
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "研究")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在在研究什么")
+    research = llm_summary(ctx)["active_research"]
+    assert any("basic_machine_tools" in s for s in research)
+    assert not any("Bad_Label" in s for s in research)
+
+
+def test_nested_template_with_owner_but_no_country_tag_names_the_row(tmp_path):
+    body = ("production={ general_lines={ building={ active_factories=15 "
+            "building={ template=industrial_complex owner=GER } } } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "工厂")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的民用工厂怎么样")
+    assert any("民用工厂" in s and "15厂" in s for s in llm_summary(ctx)["construction_queue"])
+
+
+def test_army_composition_uses_the_verified_player_without_a_country_tag(tmp_path):
+    body = "units={ owner=GER division={ id=1 name=\"x\" regiments={ infantry={} } } }"
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "编制")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    assert any("1师" in s for s in llm_summary(ctx)["army_composition"])
+
+
+def country_shape_client(country_text, status=None, player="GER", country_error=None):
+    status = {"pid": 42, "supported": True} if status is None else status
+    country = (lambda *_: _value(country_error)) if country_error else (lambda *_: "\x1f" + country_text)
+    return FakeClient({"status": json.dumps(status), "player": player, "country": country})
+
+
+SHAPE_TEXT = (
+    'production={ military_lines={ equipment_variant_index={id=1058 type=70} active_factories=6 } } '
+    'units={ division={ id=1 name="secret name" regiments={ infantry={} } } } zzcustom={ secret=1 }'
+)
+
+
+def test_country_shape_cli_prints_schema_only(capsys):
+    assert entry.show_country_shape(country_shape_client(SHAPE_TEXT)) == 0
+    out = capsys.readouterr().out
+    assert "production.military_lines:block" in out
+    assert "production.military_lines.equipment_variant_index.id:int" in out
+    assert all(term not in out for term in ("secret", "1058", "zzcustom", "GER"))
+
+
+@pytest.mark.parametrize("client", [
+    lambda: country_shape_client(SHAPE_TEXT, status={"pid": 42, "supported": False}),
+    lambda: country_shape_client(SHAPE_TEXT, status={"pid": 0, "supported": True}),
+    lambda: country_shape_client(SHAPE_TEXT, player="fra!"),
+    lambda: country_shape_client(SHAPE_TEXT, country_error=pipe_client.ProbeError("secret C:\\Users\\x")),
+])
+def test_country_shape_cli_refuses_without_revealing_raw_data(capsys, client):
+    assert entry.show_country_shape(client()) == 1
+    out = capsys.readouterr().out
+    assert "secret" not in out and "Users" not in out and "1058" not in out
+
+
+class ExpiringFrame(FakeFrame):
+    """The popup disappears right after its text is read, as when the player moves the mouse."""
+
+    def read(self):
+        rows = super().read()
+        self._valid = False
+        return rows
+
+
+EVENT_TEXT = ('country_event={id=t.1 title=t.1.t desc=t.1.d option={name=t.1.a add_political_power=-10 '
+              'add_stability=0.05 if={add_political_power=999}} option={name=t.1.b add_war_support=0.03} '
+              'option={name=t.1.c trigger={always=no} add_political_power=777}}')
+EVENT_LOC = ('l_simp_chinese:\n t.1.t:0 "资源谈判"\n t.1.d:0 "工厂需要更多原材料"\n t.1.a:0 "接受提议"\n'
+             ' t.1.b:0 "拒绝提议"\n t.1.c:0 "不可见选项"\n')
+POPUP_UNCHECKED = "未能核对当前事件与选项"
+
+
+def popup_ctx(tmp_path, reply, texts=("资源谈判", "工厂需要更多原材料", "接受提议", "拒绝提议"), *,
+              profile=True, event=EVENT_TEXT, loc=EVENT_LOC, frame=None):
+    ctx = make(tmp_path, profile=profile, countries={"GER": "command_power=9 politics={political_power=13}"},
+               model=reply)
+    ctx.session.supported = True
+    ctx.session.llm_first = True
+    events = ctx.game / "events"
+    events.mkdir()
+    lang = ctx.game / "localisation" / "simp_chinese"
+    lang.mkdir(parents=True)
+    (events / "fixture.txt").write_text(event, encoding="utf-8-sig")
+    (lang / "fixture.yml").write_text(loc, encoding="utf-8-sig")
+    if frame is None:
+        frame = FakeFrame([[Word(text, (12, 20 + 30 * i, 220, 20))] for i, text in enumerate(texts)])
+    arm(ctx, FakeCapture([frame]))
+    return ctx, frame
+
+
+@pytest.mark.parametrize("question", ["这个事件怎么样", "这个事件该怎么选", "该怎么选"])
+def test_popup_question_reads_the_frame_once_and_advises_a_visible_option(tmp_path, question):
+    reply = json.dumps({"choice": 1, "reason": "先保政治点"}, ensure_ascii=False)
+    ctx, frame = popup_ctx(tmp_path, reply)
+    ask(ctx, question)
+    assert frame.reads == 1 and len(ctx.sent) == 1
+    sent = ctx.sent[-1][-1]["content"]
+    for term in ("资源谈判", "工厂需要更多原材料", "接受提议", "拒绝提议",
+                 "政治点-10", "稳定度+5个百分点", "战争支持度+3个百分点"):
+        assert term in sent
+    assert json.loads(sent)["本国摘要"]["political_power"] == 13
+    assert all(term not in sent for term in ("999", "777", "不可见选项", "data:image", "PNG"))
+    shown = ctx.client.last_log()
+    assert "建议选:接受提议,先保政治点" in shown and "政治点-10" in shown
+    ask(ctx, "出处")
+    assert len(ctx.sent) == 1 and "弹窗" in ctx.client.last_log()
+
+
+def test_a_single_option_news_is_shown_locally_without_a_model_call(tmp_path):
+    event = 'news_event={id=t.2 title=t.1.t desc=t.1.d option={name=t.1.a add_political_power=-10}}'
+    ctx, frame = popup_ctx(tmp_path, "unused", texts=("资源谈判", "接受提议"), event=event)
+    ask(ctx, "这个事件怎么样")
+    assert frame.reads == 1 and not ctx.sent
+    shown = ctx.client.last_log()
+    assert "接受提议" in shown and "政治点-10" in shown and "建议选" not in shown
+
+
+def test_a_conditional_visible_option_never_shows_its_effects(tmp_path):
+    reply = json.dumps({"choice": 1, "reason": "稳妥"}, ensure_ascii=False)
+    ctx, frame = popup_ctx(tmp_path, reply, texts=("资源谈判", "接受提议", "拒绝提议", "不可见选项"))
+    ask(ctx, "这个事件该怎么选")
+    shown = ctx.client.last_log()
+    assert "777" not in shown and "不可见选项:效果未核实" in shown
+
+
+def test_a_popup_answer_without_a_profile_is_local_only(tmp_path):
+    ctx, frame = popup_ctx(tmp_path, "unused", profile=False)
+    ask(ctx, "这个事件怎么样")
+    shown = ctx.client.last_log()
+    assert not ctx.sent and "接受提议" in shown and "政治点-10" in shown and "建议选" not in shown
+
+
+@pytest.mark.parametrize("case", ["expired", "title_only", "private", "duplicate"])
+def test_unmatched_popups_are_never_guessed(tmp_path, case):
+    texts = ("资源谈判", "接受提议", "拒绝提议")
+    kwargs = {}
+    if case == "expired":
+        kwargs["frame"] = FakeFrame([[Word(text, (12, 20 + 30 * i, 220, 20))] for i, text in enumerate(texts)],
+                                    valid=False)
+    elif case == "title_only":
+        texts = ("资源谈判",)
+    elif case == "private":
+        texts = ("资源谈判", "接受提议", "拒绝提议", "password 123")
+    elif case == "duplicate":
+        kwargs["event"] = EVENT_TEXT + " " + EVENT_TEXT
+    ctx, frame = popup_ctx(tmp_path, "unused", texts=texts, **kwargs)
+    ask(ctx, "这个事件怎么样")
+    assert POPUP_UNCHECKED in ctx.client.last_log() and not ctx.sent
+    assert "政治点" not in ctx.client.last_log()
+
+
+class SwitchingFrame(FakeFrame):
+    """The player changes right after the popup text is read."""
+
+    def __init__(self, rows, on_read):
+        super().__init__(rows)
+        self.on_read = on_read
+
+    def read(self):
+        rows = super().read()
+        self.on_read()
+        return rows
+
+
+def test_popup_player_switch_during_read_sends_nothing(tmp_path):
+    texts = ("资源谈判", "接受提议", "拒绝提议")
+    frame = SwitchingFrame([[Word(text, (12, 20 + 30 * i, 220, 20))] for i, text in enumerate(texts)],
+                           on_read=lambda: ctx.state.update(player="FRA"))
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=frame)
+    ask(ctx, "这个事件怎么样")
+    assert not ctx.sent and "建议选" not in ctx.client.last_log() and "接受提议" not in ctx.client.last_log()
+
+
+def test_unrelated_popup_text_never_enters_a_successful_request(tmp_path):
+    reply = json.dumps({"choice": 1, "reason": "先保政治点"}, ensure_ascii=False)
+    ctx, frame = popup_ctx(tmp_path, reply, texts=("资源谈判", "工厂需要更多原材料", "接受提议", "拒绝提议", "今天天气很好"))
+    ask(ctx, "这个事件怎么样")
+    assert len(ctx.sent) == 1 and "今天天气很好" not in str(ctx.sent)
+
+
+def test_a_popup_with_an_ambiguous_title_is_unchecked(tmp_path):
+    second = EVENT_TEXT.replace("id=t.1", "id=t.2").replace("name=t.1.c", "name=unresolved.dynamic")
+    ctx, _ = popup_ctx(tmp_path, "unused", event=EVENT_TEXT + " " + second)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent and POPUP_UNCHECKED in newest(ctx)
+
+
+def test_a_popup_changed_during_the_read_is_not_answered(tmp_path):
+    texts = ("资源谈判", "接受提议", "拒绝提议")
+    frame = ExpiringFrame([[Word(text, (12, 20 + 30 * i, 220, 20))] for i, text in enumerate(texts)])
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=frame)
+    ask(ctx, "这个事件怎么样")
+    assert POPUP_UNCHECKED in ctx.client.last_log() and not ctx.sent
+
+
+def test_a_model_answer_after_the_popup_changed_is_not_published(tmp_path):
+    reply = json.dumps({"choice": 1, "reason": "先保政治点"}, ensure_ascii=False)
+    ctx, frame = popup_ctx(tmp_path, reply)
+
+    def send_then_expire(profile, key, messages):
+        ctx.sent.append(messages)
+        frame._valid = False
+        return reply
+
+    ctx.coach.send = send_then_expire
+    ask(ctx, "这个事件怎么样")
+    shown = ctx.client.last_log()
+    assert len(ctx.sent) == 1 and POPUP_UNCHECKED in shown and "建议选" not in shown
+
+
+@pytest.mark.parametrize("reply", [
+    '{"choice": true, "reason": "先保政治点"}',
+    '{"choice": 9, "reason": "先保政治点"}',
+    '{"choice": 1, "reason": "take political power"}',
+    '["choice", 1]',
+    '{"choice": 1, "reason": "<b>先保</b>"}',
+    "not json",
+    '{"choice": 1, "choice": 2, "reason": "先保政治点"}',
+    '{"choice": 1, "reason": "先保政治点 a@b.com"}',
+    '{"choice": 1, "reason": "获得100政治点"}',
+])
+def test_a_malformed_event_choice_keeps_only_the_local_option_rows(tmp_path, reply):
+    ctx, frame = popup_ctx(tmp_path, reply)
+    ask(ctx, "这个事件怎么样")
+    shown = ctx.client.last_log()
+    assert "接受提议" in shown and "建议选" not in shown and "政治点-10" in shown
+
+
+def test_a_provider_failure_keeps_the_known_option_effects(tmp_path):
+    def fail():
+        raise ModelError("provider down")
+
+    ctx, frame = popup_ctx(tmp_path, fail)
+    ask(ctx, "这个事件怎么样")
+    shown = ctx.client.last_log()
+    assert "建议选" not in shown and "政治点-10" in shown
+
+
+@pytest.mark.parametrize("question", ["事件是怎么触发的", "国策该怎么选"])
+def test_generic_event_or_focus_questions_do_not_read_the_popup(tmp_path, question):
+    ctx, frame = popup_ctx(tmp_path, "unused")
+    ask(ctx, question)
+    assert frame.reads == 0
+
+
+def test_auto_alerts_do_not_arm_the_popup_capture_without_a_question(tmp_path):
+    ctx = make(tmp_path)
+    ctx.session.auto_alerts = True
+    ctx.session.supported = True
+    opened = []
+    ctx.session.capture_factory = lambda *a: opened.append(a) or FakeCapture()
+    ctx.session.step()
+    ctx.session.step()
+    assert not opened
+    ask(ctx, "紧急提示")
+    ctx.session.step()
+    assert len(opened) == 1
+
+
+def test_country_shape_cli_rejects_changed_player(capsys):
+    client = country_shape_client(SHAPE_TEXT)
+    players = iter(["GER", "FRA"])
+    client.replies["player"] = lambda: next(players)
+    assert entry.show_country_shape(client) == 1
+    out = capsys.readouterr().out
+    assert "production" not in out and "FRA" not in out
+
+
+def test_an_unnamed_naval_line_is_anonymous_not_a_generic_ship(tmp_path):
+    body = ("production={ naval_lines={ equipment_variant_index={id=1059 type=70} "
+            "active_factories=3 requested_factories=3 } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    naval = llm_summary(ctx)["naval_lines"]
+    assert any(s.startswith("第1条未识别型号") and "3坞" in s for s in naval)
+    assert not any(s.startswith("舰船") for s in naval)
+
+
+def test_known_and_unknown_construction_rows_of_one_type_are_counted_separately(tmp_path):
+    body = ("production={ general_lines={ building={ type=industrial_complex active_factories=15 } "
+            "building={ type=industrial_complex } } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "工厂")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    rows = llm_summary(ctx)["construction_queue"]
+    assert any("民用工厂: 15厂(1处)" in s and "另有1处投入未知" in s for s in rows)
+
+
+def test_late_game_amounts_are_not_rounded_or_scientific(tmp_path):
+    body = ("production={ military_lines={ equipment_variant_index={id=1058 type=70} active_factories=6 } "
+            "equipments={ equipment={id={id=1058 type=70} type=infantry_equipment_1 amount=1234567} "
+            "equipment={archetype=infantry_equipment amount=1234567 shortage=5} } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    summary = llm_summary(ctx)
+    assert any("步兵装备" in s and "变体库存1234567" in s for s in summary["mil_lines"])
+    assert any("库1234567" in s for s in summary["equipment_stock"])
+    assert "e+" not in str(summary)
+
+
+def test_conflicted_variant_evidence_is_not_attached_to_a_line(tmp_path):
+    body = ("production={ military_lines={ archetype=infantry_equipment active_factories=6 "
+            "equipment_variant_index={id=1058 type=70} } "
+            "equipments={ equipment={id={id=1058 type=70} type=artillery_equipment_1 amount=120} } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    mil = llm_summary(ctx)["mil_lines"]
+    assert any("步兵装备" in s and "6厂" in s and "变体库存" not in s for s in mil)
+    assert not any("火炮" in s for s in mil)
+
+
+def test_conflicted_duplicate_design_keeps_the_amount_off_the_line(tmp_path):
+    body = ("equipments={ infantry_equipment={id={id=1058 type=70}} infantry_equipment={id={id=1058 type=70}} } "
+            "production={ military_lines={ equipment_variant_index={id=1058 type=70} active_factories=6 } "
+            "equipments={ equipment={id={id=1058 type=70} amount=120} } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的产线分配怎么样")
+    mil = llm_summary(ctx)["mil_lines"]
+    assert any(s.startswith("第1条未识别型号") and "6厂" in s for s in mil)
+    assert not any("变体库存120" in s for s in mil)
+
+
+def test_conflicted_numeric_and_typed_ids_never_match(tmp_path):
+    body = ("production={ military_lines={ archetype=infantry_equipment active_factories=6 "
+            "equipment_variant_index=1058 } "
+            "equipments={ equipment={id={id=1058 type=70} type=infantry_equipment_1 amount=120} } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的装备库存和产线分配怎么样")
+    mil = llm_summary(ctx)["mil_lines"]
+    assert any("步兵装备" in s and "6厂" in s and "变体库存" not in s for s in mil)
+
+
+def test_id_only_line_and_stock_match_without_a_label_and_show_zero(tmp_path):
+    body = ("production={ military_lines={ active_factories=6 equipment_variant_index={id=1058 type=70} } "
+            "equipments={ equipment={id={id=1058 type=70} amount=0} } }")
+    ctx = comparing(tmp_path, model_reply(("army", "advice", "核对")), body)
+    ctx.session.llm_first = True
+    ask(ctx, "我现在的产线分配怎么样")
+    mil = llm_summary(ctx)["mil_lines"]
+    assert any(s.startswith("第1条未识别型号") and "6厂" in s and "变体库存0" in s for s in mil)
+
+
+def test_localized_variant_takes_precedence_over_its_generic_family(tmp_path):
+    body = ('production={ military_lines={archetype=infantry_equipment equipment_variant_index={id=7 type=70} active_factories=2} '
+            'naval_lines={archetype=ship_hull_submarine equipment_variant_index={id=8 type=70} active_factories=1} '
+            'equipments={equipment={id={id=7 type=70} type=infantry_equipment_1 amount=257} '
+            'equipment={id={id=8 type=70} type=ship_hull_submarine_2 amount=10}}}')
+    ctx = comparing(tmp_path, model_reply(('army', 'advice', '核对')), body)
+    ctx.session.llm_first = True
+    loc = ctx.game / 'localisation' / 'simp_chinese'
+    loc.mkdir(parents=True, exist_ok=True)
+    (loc / 'equipment_l_simp_chinese.yml').write_text(
+        'l_simp_chinese:\n infantry_equipment:0 "步兵装备"\n infantry_equipment_1:0 "步兵装备I"\n'
+        ' ship_hull_submarine:0 "潜艇"\n ship_hull_submarine_2:0 "1936型潜艇"\n', encoding='utf-8-sig')
+    ask(ctx, '我现在的装备库存和产线分配怎么样')
+    summary = llm_summary(ctx)
+    assert any('步兵装备I' in s and '变体库存257' in s for s in summary['mil_lines'])
+    assert any('1936型潜艇' in s and '变体库存10' in s for s in summary['naval_lines'])
+
+
+PANEL_ROWS = [("army", "advice", "结论：燃料紧张，建议停训"), ("army", "fact", "燃料库存10%"),
+              ("army", "advice", "1. 修铁路"), ("mil_factory", "advice", "2. 安排军工"),
+              ("army", "advice", "10船坞偏散"), ("army", "advice", "集中造潜艇")]
+
+
+def test_model_fuel_row_takes_its_topic_icon_and_repeated_icons_are_suppressed(tmp_path):
+    ctx = make(tmp_path, profile=True, model=model_reply(*PANEL_ROWS))
+    ctx.session.llm_first = True
+    ask(ctx, "现在燃料够吗")
+    text = ctx.client.last_log()
+    assert text.count("£fuel_texticon") == 1 and "£army_experience" not in text
+
+
+def test_ordinary_model_reply_is_capped_and_detailed_reply_keeps_its_last_step(tmp_path):
+    rows = PANEL_ROWS + [("army", "advice", "3. 打开科研槽")]
+    ctx = make(tmp_path, profile=True, model=model_reply(*rows))
+    ctx.session.llm_first = True
+    ask(ctx, "现在燃料够吗")
+    shown = [line for line in ctx.session.history[0][1] if line.strip()]
+    assert len(shown) <= 4 and "燃料" in shown[0]
+    assert all("10船坞偏散" not in line for line in shown)
+    ask(ctx, "全面分析一下现在的局势")
+    detailed = [line for line in ctx.session.history[0][1] if line.strip()]
+    assert len(detailed) > 4 and "打开科研槽" in detailed[-1] and "集中造潜艇" in str(detailed)
+
+
+def test_a_political_point_question_is_answered_locally_without_the_model(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": country_text("politics={political_power=42}")},
+               model=model_reply(("army", "advice", "不应发送")))
+    ctx.session.llm_first = True
+    ask(ctx, "政治点还剩多少")
+    assert not ctx.sent and "42" in ctx.client.last_log()
+
+
+def test_group_evidence_renders_verdict_first_with_topic_icons_and_no_army_on_steps(tmp_path):
+    rows = [("focus", "advice", "结论：燃料紧张"), ("research", "advice", "1. 先停训"),
+            ("army", "fact", "燃料库存10%"), ("army", "advice", "2. 集中造潜艇")]
+    ctx = make(tmp_path, profile=True, model=model_reply(*rows))
+    ctx.session.icons.update({"research": "research_icon", "mil_factory": "mil_factory"})
+    ctx.session.llm_first = True
+    ask(ctx, "现在燃料够吗")
+    text = ctx.client.last_log()
+    assert "£research_icon" not in text
+    assert "£pol_idea" not in text and "£army_experience" not in text
+    assert text.count("£fuel_texticon") == 1 and "§g依据：§!" in text
+    order = [text.index(part) for part in ("结论", "依据", "先停训", "集中造潜艇")]
+    assert order == sorted(order)
+
+
+def test_verified_focus_fallback_stays_local_when_model_fails(tmp_path):
+    def fail():
+        raise ModelError("provider down")
+
+    fake_focus = FakeFocus([("focus", "前置：重进莱茵兰，耗时70天")])
+    ctx = make(tmp_path, profile=True, focus=fake_focus, model=fail)
+    ctx.session.llm_first = True
+    ask(ctx, "吞并奥地利怎么走")
+    shown = ctx.client.last_log()
+    assert "重进莱茵兰" in shown and "这次没有得到回答" not in shown
+
+
+def popup_rows(items, scale=1.0):
+    """items: (text, column, line index). Boxes scale like the game's UI, so adjacency is tested at every size."""
+    return [[Word(text, (round(column * scale), round((20 + line * 30) * scale), round(120 * scale), round(20 * scale)))]
+            for text, column, line in items]
+
+
+@pytest.mark.parametrize("scale", [0.75, 1.0, 1.5, 2.0])
+def test_popup_wrapped_split_title_and_options_match_at_every_scale(tmp_path, scale):
+    items = [("资源", 12, 0), ("谈判", 12, 1), ("接受", 12, 2), ("提议", 12, 3), ("拒绝提议", 12, 4)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items, scale)), profile=False)
+    ask(ctx, "该怎么选")
+    assert "政治点-10" in newest(ctx) and "接受提议" in newest(ctx) and not ctx.sent
+
+
+def test_popup_reversed_options_are_never_taken_as_a_verified_order(tmp_path):
+    items = [("资源谈判", 12, 0), ("拒绝提议", 12, 1), ("接受提议", 12, 2)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=False)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent and POPUP_UNCHECKED in newest(ctx) and "建议选" not in newest(ctx)
+
+
+def test_popup_adjacent_fragments_must_share_a_column(tmp_path):
+    items = [("资源谈判", 12, 0), ("接受", 12, 1), ("提议", 400, 2), ("拒绝提议", 12, 3)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=False)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent and POPUP_UNCHECKED in newest(ctx)
+
+
+def test_popup_adjacent_fragments_with_a_large_gap_are_unchecked(tmp_path):
+    items = [("资源谈判", 12, 0), ("接受", 12, 1), ("提议", 12, 9), ("拒绝提议", 12, 10)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=False)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent and POPUP_UNCHECKED in newest(ctx)
+
+
+def stock_country(amount, shortage, fuel=None, date=None):
+    parts = ["production={ equipments={ equipment={archetype=infantry_equipment amount=%d shortage=%d} } }"
+             % (amount, shortage), "equipment_deficit=0", "units={ division={ id=1 army_current_supply_ratio=10 max_supply=10 } }"]
+    if fuel is not None:
+        parts.append("fuel_status={fuel=%d max_fuel=100}" % fuel)
+    if date is not None:
+        parts.append('date="%s"' % date)
+    return country_text(*parts)
+
+
+def test_equipment_trend_and_phase_plan_are_local(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": stock_country(75, 25, fuel=10)},
+               model=model_reply(("army", "advice", "不应发送")))
+    ctx.session.llm_first = True
+    ask(ctx, "这局我想发展装甲部队")
+    ask(ctx, "阶段计划")
+    assert "先恢复战备" in newest(ctx) and not ctx.sent
+    ctx.countries["GER"] = stock_country(95, 5, fuel=95)
+    ask(ctx, "阶段计划")
+    assert "分步推进" in newest(ctx) and "先恢复" not in newest(ctx) and not ctx.sent
+    ask(ctx, "装备趋势")
+    shown = newest(ctx)
+    assert "库存+20" in shown and "缺口-20" in shown and "日均" not in shown and not ctx.sent
+
+
+def test_trend_rollback_and_clear(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": stock_country(75, 25, fuel=10, date="1943.5.1")},
+               model=model_reply(("army", "advice", "不应发送")))
+    ctx.session.llm_first = True
+    ask(ctx, "现在燃料多少")
+    ctx.countries["GER"] = stock_country(95, 5, fuel=95, date="1943.4.1")
+    ask(ctx, "装备趋势")
+    assert "库存+20" not in newest(ctx) and "不足两次" in newest(ctx) and not ctx.sent
+    ctx.state["player"] = "FRA"
+    ctx.countries["FRA"] = stock_country(40, 0, fuel=50, date="1943.6.1")
+    ask(ctx, "装备趋势")
+    assert "95" not in newest(ctx) and "库存+" not in newest(ctx) and not ctx.sent
+    ask(ctx, "装备趋势 查Wiki")
+    assert "请单独发送" in newest(ctx) and "库存+" not in newest(ctx) and not ctx.sent
+
+
+def test_popup_repeated_known_label_is_unchecked(tmp_path):
+    items = [("资源谈判", 12, 0), ("接受提议", 12, 1), ("拒绝提议", 12, 2), ("接受提议", 12, 3)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=False)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent and POPUP_UNCHECKED in newest(ctx)
+
+
+def test_phase_commands_stay_local_and_clear(tmp_path):
+    ctx = make(tmp_path, profile=True, countries={"GER": stock_country(75, 25, fuel=10)},
+               model=model_reply(("army", "advice", "不应发送")))
+    ctx.session.llm_first = True
+    ctx.session._lookup = lambda *a: pytest.fail("private command reached web")
+    ask(ctx, "这局我想发展装甲部队")
+    ask(ctx, "当前阶段 查Wiki 补给")
+    assert not ctx.sent and "请单独发送" in newest(ctx)
+    ask(ctx, "阶段计划 查Wiki 补给")
+    assert not ctx.sent and "请单独发送" in newest(ctx)
+    ctx.countries["GER"] = stock_country(95, 5, fuel=95)
+    ask(ctx, "装备趋势")
+    ask(ctx, "清空对话")
+    ask(ctx, "装备趋势")
+    assert "库存+" not in newest(ctx) and not ctx.sent
+    ask(ctx, "我的目标")
+    assert "装甲" not in newest(ctx)
+
+
+@pytest.mark.parametrize("raw", [("资源谈判", "接受提议", "拒绝提议", "p@exam", "ple.com"),
+                                 ("资源谈判", "接受提议", "拒绝提议", "sk-abc", "defghijkl")])
+def test_split_private_event_text_never_reaches_a_request(tmp_path, raw):
+    items = [(text, 12, index) for index, text in enumerate(raw)]
+    ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=True)
+    ask(ctx, "该怎么选")
+    assert not ctx.sent

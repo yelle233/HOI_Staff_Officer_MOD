@@ -1,6 +1,7 @@
 #include "server.h"
 
 #include <sddl.h>
+#include <atomic>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ core::PendingJobs<std::shared_ptr<Job>> g_queue;
 volatile DWORD g_frameThread = 0;
 volatile HWND g_hwnd = nullptr;
 volatile bool g_presentHooked = false;
+std::atomic<uint64_t> g_presentCount{0};
 
 std::vector<std::string> Split(const std::string& s) {
     std::vector<std::string> out;
@@ -92,6 +94,7 @@ std::string StatusJson() {
     j += ", \"box\": " + std::string(text::BoxReady() ? "true" : "false");
     j += ", \"data\": " + std::string(data::Ready() ? "true" : "false") + "}";
     j += ", \"present\": " + std::string(g_presentHooked ? "true" : "false");
+    j += ", \"present_count\": " + std::to_string(g_presentCount.load(std::memory_order_relaxed));
     j += ", \"scan\": {";
     for (size_t i = 0; i < core::PatternCount(); i++) {
         if (i) j += ", ";
@@ -285,6 +288,7 @@ bool Start() {
 }
 
 void NoteFrame(DWORD thread, HWND hwnd) {
+    g_presentCount.fetch_add(1, std::memory_order_relaxed);
     g_frameThread = thread;
     g_hwnd = hwnd;
 }

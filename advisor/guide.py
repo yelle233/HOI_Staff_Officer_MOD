@@ -265,7 +265,7 @@ def diagnose(question: str, facts: dict) -> list[tuple[str, str]]:
         ("stability", r"稳定度|稳定性|\bstability\b"),
         ("war_support", r"战争支持|战支|\bwar[ _-]support\b"),
         ("fuel", r"燃料|\bfuel\b"),
-        ("political_power", r"政治点数|政治力量|\bpolitical power\b"),
+        ("political_power", r"政治点数?|政治力量|\bpolitical power\b"),
         ("command_power", r"指挥点|指挥力|指挥能力|\bcommand power\b"),
     ):
         if re.search(pattern, question):

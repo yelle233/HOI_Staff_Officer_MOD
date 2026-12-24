@@ -6,6 +6,8 @@ from copy import copy
 from .answer import compact
 from .facts import TAG
 from .guide import _number, _shortages, _show, _supply_fact
+from .materiel import CATEGORIES
+from .trends import EquipmentHistory
 
 
 _SET = re.compile(r"(?:请)?(?:这局我想|本局目标|设定目标|更换目标)\s*(?:为|是|改成|改为)?[：:，, ]*(.*)")
@@ -66,6 +68,51 @@ def _risks(facts):
     return risks
 
 
+_TREND_WORDS = ("装备趋势", "库存趋势", "装备变化", "装备缺口趋势")
+_PHASE_WORDS = ("阶段计划", "本局计划", "当前阶段", "战略计划")
+_RESTORE = {"fuel", "supply", "org", "manpower", "equipment"}
+_PHASE_FIELDS = {
+    "装甲部队": ("fuel_pct", "supply_min_pct", "equipment_deficit"),
+    "防御": ("supply_min_pct", "manpower", "org_min", "equipment_deficit"),
+    "工业": ("active_mil", "requested_mil"),
+    "空军": ("fuel_pct", "active_mil"),
+    "海军": ("fuel_pct", "active_docks"),
+    "准备进攻": ("fuel_pct", "supply_min_pct", "equipment_deficit", "org_min"),
+}
+_PHASE_STEPS = {
+    "装甲部队": "小批组建装甲师，先做补给演练",
+    "防御": "分段部署预备队，再核对堑壕",
+    "工业": "按缺口补产线，再复核资源",
+    "空军": "先集中一个空域，核对航程",
+    "海军": "先集中护航，再看制海权",
+    "准备进攻": "先小范围试攻，观察补给",
+}
+
+
+_FIELD_NAMES = {"fuel_pct": "燃料", "supply_min_pct": "补给", "equipment_deficit": "装备缺口", "org_min": "组织度",
+                "manpower": "人力", "active_mil": "军工投入", "requested_mil": "军工需求", "active_docks": "船坞投入"}
+
+
+def _phase_plan(goal, facts):
+    _, priorities, (icon, check) = _PLANS[goal]
+    risks = _risks(facts)
+    applicable = [key for key in priorities if key in risks]
+    if applicable:
+        first = applicable[0]
+        symbol, action, reading = risks[first]
+        head = " · 先恢复战备" if first in _RESTORE else " · 补齐准备"
+        rows = [(symbol, f"阶段：{goal}{head}"), (symbol, "依据：" + reading), (symbol, "1. " + action)]
+        if len(applicable) > 1:
+            rows.append((risks[applicable[1]][0], "2. " + risks[applicable[1]][1]))
+        else:
+            rows.append((icon, "2. 再" + check))
+        return compact(rows), [_GOAL_SOURCE, (symbol, "依据：本国当前读数")]
+    missing = [_FIELD_NAMES[field] for field in _PHASE_FIELDS[goal] if _number(facts, field) is None]
+    if missing:
+        return compact([(icon, f"阶段：{goal} · 核对准备"), (icon, "待核对：" + "、".join(missing))]), [_GOAL_SOURCE]
+    return compact([(icon, f"阶段：{goal} · 分步推进"), (icon, "1. " + _PHASE_STEPS[goal])]), [_GOAL_SOURCE]
+
+
 def _advice(goal, facts):
     _, priorities, (icon, check) = _PLANS[goal]
     risks = _risks(facts)
@@ -83,6 +130,11 @@ class Strategy:
 
     def reset(self):
         self._tag = self._goal = self._focus_id = None
+        self._equipment = EquipmentHistory()
+
+    def observe(self, country, tag):
+        self._sync({"tag": tag})
+        return self._equipment.observe(country, tag)
 
     def _sync(self, facts):
         tag = facts.get("tag")
@@ -111,6 +163,22 @@ class Strategy:
     def answer(self, question: str, facts: dict, focus) -> tuple[list[tuple[str, str]], list[tuple[str, str]]] | None:
         self._sync(facts)
         text = question.strip(" \t\r\n。！!？?")
+        if text in _TREND_WORDS or any(text == name + "趋势" for name in CATEGORIES.values()):
+            category = next((key for key, name in CATEGORIES.items() if text == name + "趋势"), None)
+            return compact(self._equipment.lines(category)), [("mil_factory", "依据：本局全国装备读数")]
+        if "趋势" in text:
+            return [("army", "请单独发送“装备趋势”")], []
+        if text not in _PHASE_WORDS and any(text.startswith(name + sep) for name in _PHASE_WORDS
+                                             for sep in (" ", "：", ":", "，", ",")):
+            return [("army", "请单独发送“阶段计划”")], []
+        if text in _PHASE_WORDS:
+            if not self._goal:
+                return [("army", "先设定本局目标，例如这局我想发展装甲")], []
+            if self._focus_id and focus is not None:
+                return self._route(self._goal, self._focus_id, facts, focus)
+            if self._focus_id:
+                return [("focus", "本机暂无法核对目标国策")], [_GOAL_SOURCE]
+            return _phase_plan(self._goal, facts)
         if _CLEAR.fullmatch(text):
             self.reset()
             return [("army", "已取消本局目标")], []

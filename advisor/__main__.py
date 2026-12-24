@@ -2,12 +2,13 @@ import importlib
 import sys
 from pathlib import Path
 
-HELP = """随军参谋 0.4.0（实验版）
+HELP = """随军参谋 0.4.1（实验版）
 
 用法：
   python -m advisor            启动，等待游戏并回答问题（仅 Windows）
   python -m advisor --settings 打开模型设置页面（仅 Windows）
   python -m advisor --check    检查程序能否运行，不需要游戏
+  python -m advisor --country-shape 只在本机输出本国数据结构（仅 Windows，不含数值与名称）
   python -m advisor --help     显示本说明
 """
 
@@ -36,8 +37,39 @@ def check():
     if snapshot("GER", "fuel_status={fuel=10 max_fuel=100}").get("fuel_pct") != 10:
         print("检查失败：快照结果不正确")
         return 1
-    print("随军参谋 0.4.0 OK")
+    print("随军参谋 0.4.1 OK")
     return 0
+
+
+def show_country_shape(client):
+    """Local stdout only: the schema of the current own country, without values, names, IDs or counts."""
+    from advisor.facts import TAG, country_shape, read_country
+    from advisor.runtime import _status_dict, _valid_pid
+    refused = "无法读取本国结构，请确认游戏已就绪并重试。"
+    try:
+        before = _status_dict(client.call("status"))
+        player = client.call("player")
+        if not before or before.get("supported") is not True or not _valid_pid(before.get("pid")):
+            print(refused)
+            return 1
+        if not isinstance(player, str) or not TAG.fullmatch(player):
+            print(refused)
+            return 1
+        body = client.call("country", player)
+        if not isinstance(body, str):
+            print(refused)
+            return 1
+        _, country = read_country(player, body.partition("\x1f")[2])
+        after = _status_dict(client.call("status"))
+        if (country is None or not after or after.get("supported") is not True
+                or after.get("pid") != before.get("pid") or client.call("player") != player):
+            print(refused)
+            return 1
+        print("\n".join(country_shape(country, player)))
+        return 0
+    except Exception:
+        print(refused)
+        return 1
 
 
 def _utf8_console():
@@ -61,6 +93,9 @@ def main(argv=None):
         print("随军参谋只能在 Windows 上运行。")
         return 1
     _probe_on_path()
+    if "--country-shape" in argv:
+        import pipe_client
+        return show_country_shape(pipe_client.Client(pipe_client.PipeTransport()))
     if "--settings" in argv:
         from advisor import settings
         from advisor.transport import ModelError

@@ -23,6 +23,8 @@ _CREDENTIAL = re.compile(
 )
 _EMAIL = re.compile(r"(?<=[\w.+%-])@[\w-]+(?:\.[\w-]+)+")
 _NUMBER = re.compile(r"((?:[+−-] *)?(?:\d+(?:\.\d+)?|\.\d+))(?: *([%‰千万亿kKmM]))?")
+_QUANTITY = re.compile(_NUMBER.pattern + r"(?:\s*(?:个百分点|小时|天|年|月|周|件|辆|艘|架|人|点|格|"
+                       r"个?(?:军工厂?|民用工厂|工厂|船坞|科研槽|师|厂|坞)))?")
 _PERCENT_FIELDS = {
     "补给": "supply_min_pct", "燃料": "fuel_pct", "投降": "surrender_pct",
     "稳定": "stability_pct", "战争支持": "war_support_pct", "战支": "war_support_pct",
@@ -34,7 +36,7 @@ _UNCERTAIN = re.compile(r"未知|无法判断|无法确认|无法确定|不能�
 _HYPOTHESIS = re.compile(r"是否|可能|也许|或许|假如|如果|若")
 _ACTION = re.compile(
     r"检查|查看|排查|核对|观察|确认|留意|注意|先看|再看|打开|"
-    r"争夺|争取|改善|提升|避开|夺取|确保"
+    r"争夺|争取|改善|提升|避开|夺取|确保|拿下|利用|依托|控制|压制|打击"
 )
 
 
@@ -62,8 +64,8 @@ def _break_at(text):
     for index, char in enumerate(text):
         used += _cells(char)
         if used > MAX_CELLS:
-            # A wrap or the four-line cut mustn't turn 35% into 3 or 35.
-            for token in _NUMBER.finditer(text[:index + 2]):
+            # A wrap or the four-line cut mustn't split a quantity from its unit: 35%, 12个师.
+            for token in _QUANTITY.finditer(text[:index + 24]):
                 if 0 < token.start() < index < token.end():
                     return token.start()
             return index
@@ -116,7 +118,7 @@ def _extract_rows(content):
             return data, True
 
     # Fallback 2: scan for the first valid JSON object/list with lines inside prose.
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_object)
     for pos, ch in enumerate(stripped):
         if ch != "{":
             continue
@@ -128,6 +130,14 @@ def _extract_rows(content):
             return data["lines"], True
 
     return [], True
+
+
+_EXAMPLE = re.compile(
+    r"\d{1,2}步\d{1,2}炮|(?:19)?\d{2}年(?=开局|早战)|\d{1,3}天(?=国策)|"
+    r"攒\d{1,3}政治点(?:数)?(?=.{0,8}(?:宣称|造战|造核|更换))|"
+    r"(?:分配|提到|补齐|保留|留|改用|建议投入|保持)\d{1,3}个?(?:船坞|军工厂?|工厂|坞|厂)")
+_OBSERVED = re.compile(r"已|目前|现有|当前|现在|实际|观测|预计|预测|敌|敌方|敌军")
+_PREFIX = re.compile(r"^(?:结论|建议|依据|现状|操作)[:：] *|^(?:[1-9]|1[0-2])[.、)](?!\d) *")
 
 
 def _plain_fallback(content, key):
@@ -150,7 +160,7 @@ def _plain_fallback(content, key):
         rows.append(("army", text))
         if len(rows) == MAX_LINES:
             break
-    return compact(rows, max_lines=MAX_LINES)
+    return rows
 
 
 def _rows(content):
@@ -189,6 +199,7 @@ _METRIC_LABEL = '|'.join((*_COUNT_FIELDS, *_PERCENT_FIELDS, '船坞', '军工', 
 _CN_QUANTITY = re.compile(
     rf'(?:{_METRIC_LABEL})(?:率|值|数|还剩|还有|仅剩|只有|为|是|有|达|[:;,=\s])*{_CN_NUM}(?!步|下|些|旦|起|般)|'
     rf'{_CN_NUM}{{1,16}}(?:\s*个)?\s*(?:座|格|成|师|天|人|%|军工厂|工厂|科研槽|船坞|单位|部队|架|辆|艘)|'
+    rf'{_CN_NUM}{{1,16}}(?:个)?(?:步兵|装甲|山地|机械化|摩托化|骑兵|空降)师|'
     rf'{_CN_NUM}{{2,}}|{_CN_NUM}(?=$|[,;。!?])'
 )
 _CN_IDIOMS = re.compile(r'千万(?=不|别|要|记|注意|小心)|万一(?=[^\d零〇一二两三四五六七八九十百千万亿])')
@@ -220,7 +231,7 @@ def _named_counts(clause, counts, selected):
             field = "no_supply_days_count"
         elif re.search("补给不足|补给严重|缺补给|低补给|补给短缺", clause):
             field = "critical_supply"
-        elif re.fullmatch(r"(?:我军|本国|全国|总计|共计|共有|总共|共|合计|总|有|师数|为|是|\s)*\d+\s*(?:个?师)?", clause):
+        elif re.fullmatch(r"(?:我军|本国|全国|总计|共计|共有|总共|共|合计|总|有|师数|为|是|目前|当前|现在|现有|还有|还剩|只剩|仅剩|一共|\s)*\d+\s*(?:个?师)?", clause):
             field = "divisions"
         else:
             return False
@@ -244,9 +255,18 @@ def scope_unknown(text):
                for part in _CLAUSE_BREAK.split(text))
 
 
+_LOCAL_DETAIL_FIELDS = ("equipment_stock", "mil_lines", "naval_lines", "local_intel", "construction_queue",
+                        "active_research", "army_composition")
+
+
 def _grounded(text, kind, selected, allowed):
     # The brief uses Arabic numerals and "%" for percentages. Don't silently
     # accept spelled-out percentages or the digits in the player's country code.
+    text = _PREFIX.sub("", text, count=1)
+    if not _COMBAT.search(text) and any(
+            text == clean(item) for field in _LOCAL_DETAIL_FIELDS
+            for item in selected.get(field, ()) if isinstance(item, str)):
+        return True
     if _CN_QUANTITY.search(_CN_IDIOMS.sub("", text)) or re.search(r"[百千]分之", text):
         return False
     tag = selected.get("tag")
@@ -254,6 +274,8 @@ def _grounded(text, kind, selected, allowed):
         text = re.sub(rf"(?<![A-Za-z0-9]){tag}(?![A-Za-z0-9])", "", text)
     # "地形未知" in one clause cannot excuse "敌方有17个师" in another.
     for clause in _CLAUSE_BREAK.split(text):
+        if kind == "advice" and not _OBSERVED.search(clause):
+            clause = _EXAMPLE.sub("", clause)
         combat = _COMBAT.search(clause)
         if combat and _NUMBER.search(clause):
             return False
@@ -271,6 +293,18 @@ def _grounded(text, kind, selected, allowed):
                 percentages.append(number)
             else:
                 counts.append(number)
+        if counts and percentages:
+            return False
+        if counts and re.search(r"\d\s*个?人", clause) and not re.search("人力|兵员", clause):
+            return False
+        if percentages and not counts and _COUNT_TERM.search(clause):
+            return False
+        if counts and not percentages and _PERCENT_TERM.search(clause) and not re.search(r"师数|\d+\s*个?师", clause):
+            return False
+        if percentages and re.search(r"燃料(?:短缺|缺口|消耗|日耗|增长)|增长率|增长了|提高了|降低了|下降了|减少了|增加了|加了|减了|上升了|回升了", clause):
+            return False
+        if counts and re.search(r"\d\s*(?:天|年|月|小时|周|吨|倍|架|辆|艘|公里|个百分点)", clause):
+            return False
         if percentages and not _named_percentages(clause, percentages, selected):
             return False
         if counts and not _named_counts(clause, counts, selected):
@@ -278,10 +312,17 @@ def _grounded(text, kind, selected, allowed):
     return True
 
 
+def _plain_rows(content, key, selected, allowed):
+    rows = [(icon, text) for icon, text in _plain_fallback(content, key)
+            if not private_text(text) and _grounded(text, "advice", selected, allowed)]
+    return compact(rows, max_lines=MAX_LINES)
+
+
 def validate(content, selected, facts, key):
     """Validate structure, privacy and markup with tolerant JSON extraction and safe fallback."""
     rows, dirty = _extract_rows(content)
     rewrite = dirty or not 1 <= len(rows) <= MAX_LINES
+    allowed = set(_measurements(selected))
     result = []
     for row in rows:
         if isinstance(row, str):
@@ -309,13 +350,33 @@ def validate(content, selected, facts, key):
         if not re.search(r"[\u3400-\u9fff]", text) or (key and key in text):
             rewrite = True
             continue
+        if private_text(text) or not _grounded(text, kind, selected, allowed):
+            rewrite = True
+            continue
         icon = _icon(icon_raw, facts)
-        result.append((icon or "army", text))
+        result.append((icon or "army", text, kind))
         if len(result) == MAX_LINES:
             break
-    if not result:
-        fallback = _plain_fallback(content, key)
+    if not result and not rows and '"lines"' not in content:
+        fallback = _plain_rows(content, key, selected, allowed)
         if fallback:
             return fallback, True
         rewrite = True
-    return compact(result, max_lines=MAX_LINES), rewrite
+    return _ordered(result), rewrite
+
+
+def _ordered(result):
+    """A model verdict leads; evidence follows it, then the numbered steps and the rest in their original order."""
+    if not any(re.match(r"^结论[:：]", text) for _, text, _ in result):
+        return compact([(icon, text) for icon, text, _ in result], max_lines=MAX_LINES)
+    verdict, evidence, steps = [], [], []
+    for icon, text, kind in result:
+        if re.match(r"^结论[:：]", text):
+            verdict.append((icon, text))
+        elif re.match(r"^(?:依据|现状)[:：]", text):
+            evidence.append((icon, text))
+        elif kind == "fact" and not re.match(r"^\d+[.、)]", text):
+            evidence.append((icon, "依据：" + text))
+        else:
+            steps.append((icon, text))
+    return compact(verdict + evidence + steps, max_lines=MAX_LINES)

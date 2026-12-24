@@ -106,7 +106,7 @@ def test_tolerant_json_and_plain_text_fallback_keep_real_answer_on_second_try():
     coach, send, _ = session(prose_json, prose_json)
     result = coach.ask("我现在船坞分配合理吗", FACTS, LOCAL)
     assert send.call_count == 2
-    assert result == [("army", "结论:10船坞偏散"), ("civ_factory", "1. 集中造潜艇")]
+    assert result == [("civ_factory", "1. 集中造潜艇")]
 
     plain = "结论：船坞建议集中潜艇和运输船\n- 1. 潜艇分配6个船坞\n- 2. 运输船留2个船坞"
     coach2, send2, _ = session(plain, plain)
@@ -164,7 +164,7 @@ def test_keep_actions_hypotheses_and_explicit_unknowns_without_duplicating_cavea
 
 
 def test_even_max_lines_leave_room_for_diagnostic_scope_only_when_requested():
-    rows = [f"建议{i}" for i in range(1, 13)]
+    rows = [f"建议{c}" for c in "甲乙丙丁戊己庚辛壬癸子丑"]
     model = reply(*(line(text, kind="advice") for text in rows))
     coach, send, _ = session(model, model, model)
     expected = [("supply", text) for text in rows]
@@ -533,3 +533,102 @@ def test_compare_cannot_send_if_settings_revoked_during_campaign_check(field):
         return True
 
     assert coach.compare(COMPARISON, OPTIONS, revoke) is None and not send.called
+
+
+UNSUPPORTED_READINGS = ["目前政治点有900点", "燃料库存95%", "敌方现有四十个师", "敌军有17个师", "目前政治点数为10%",
+                        "1. 燃料95%，建议停训", "政治点九百", "预计三天后补齐", "政治点有42%，燃料10%",
+                        "目前已分配90厂"]
+GROUND_FACTS = FACTS | {"fuel_pct": 10, "stability_pct": 95}
+LOCAL_STOCK = "步兵装备: 缺90 库10 日净0"
+UNIT_FACTS = GROUND_FACTS | {"political_power": 12, "equipment_stock": [LOCAL_STOCK]}
+
+
+@pytest.mark.parametrize("text", UNSUPPORTED_READINGS)
+def test_unsupported_json_reading_is_rewritten_and_never_kept(text):
+    bad = reply(line(text), line("燃料库存95%", kind="advice"))
+    coach, send, _ = session(bad, bad)
+    assert coach.ask(ASK, GROUND_FACTS, LOCAL) == LOCAL
+    assert send.call_count == 2 and not coach._history
+
+
+@pytest.mark.parametrize("text", UNSUPPORTED_READINGS)
+def test_unsupported_plain_reading_is_rewritten_and_never_kept(text):
+    bad = "- " + text + "\n- 燃料库存95%"
+    coach, send, _ = session(bad, bad)
+    assert coach.ask(ASK, GROUND_FACTS, LOCAL) == LOCAL
+    assert send.call_count == 2 and not coach._history
+
+
+def test_a_rejected_row_is_rewritten_but_a_supported_row_survives_the_retry():
+    coach, send, _ = session(reply(line("政治点只有42点", kind="fact"), line("燃料库存95%", kind="advice")),
+                             reply(line("政治点只有42点", kind="fact")))
+    assert coach.ask(ASK, GROUND_FACTS, LOCAL) == [("supply", "政治点只有42点")]
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("text", ["燃料库存10%，建议停训", "9步1炮可以先练", "36年开局可以直接早战",
+                                  "攒50政治点造宣称", "70天国策可以先推进", "建议投入6个军工厂",
+                                  "保留2个船坞造潜艇", "1. 修铁路可以先做"])
+def test_gameplay_examples_and_supported_readings_are_kept(text):
+    from advisor.answer import clean
+
+    coach, send, _ = session(reply(line(text, kind="advice")))
+    assert coach.ask(ASK, GROUND_FACTS, LOCAL) == [("supply", clean(text))]
+    assert send.call_count == 1
+
+
+@pytest.mark.parametrize("text", ["目前政治点燃料10%", "燃料缺口10%", "政治点12天", "燃料库存95%", "政治点12个师"])
+def test_unit_ground_rejects_mixed_fields_and_swapped_units(text):
+    bad = reply(line(text, kind="advice"))
+    coach, send, _ = session(bad, bad)
+    assert coach.ask(ASK, UNIT_FACTS, LOCAL) == LOCAL
+    assert send.call_count == 2 and not coach._history
+
+
+def test_verified_detail_row_is_accepted_only_as_the_exact_local_reading():
+    coach, send, _ = session(reply(line(LOCAL_STOCK, kind="fact")))
+    assert coach.ask(ASK, UNIT_FACTS, LOCAL) == [("supply", LOCAL_STOCK)]
+    wrong = "步兵装备: 缺90 库90 日净0"
+    bad = reply(line(wrong, kind="fact"))
+    coach2, send2, _ = session(bad, bad)
+    assert coach2.ask(ASK, UNIT_FACTS, LOCAL) == LOCAL and send2.call_count == 2
+
+
+def test_duplicate_json_keys_in_prose_are_rejected_not_last_wins():
+    prose = ('说明：\n{"lines":[{"icon":"army","kind":"advice","text":"政治点12天"}],'
+             '"lines":[{"icon":"army","kind":"advice","text":"燃料库存10%，建议停训"}]}')
+    coach, send, _ = session(prose, prose)
+    assert coach.ask(ASK, UNIT_FACTS, LOCAL) == LOCAL and send.call_count == 2
+
+
+def test_group_evidence_orders_verdict_before_evidence_and_steps():
+    rows = reply(line("结论：燃料紧张", "focus", "advice"), line("1. 先停训", "research", "advice"),
+                 line("燃料库存10%", "army", "fact"), line("2. 集中造潜艇", "army", "advice"))
+    coach, send, _ = session(rows)
+    assert coach.ask(ASK, UNIT_FACTS, LOCAL) == [
+        ("focus", "结论:燃料紧张"), ("army", "依据:燃料库存10%"), ("research", "1. 先停训"), ("army", "2. 集中造潜艇")]
+
+
+GROUND_READABLE = dict(tag="GER", political_power=12, fuel_pct=10, divisions=120)
+
+
+@pytest.mark.parametrize("text", ["政治点10%燃料12", "燃料12政治点10%", "政治点12人", "燃料加了10%",
+                                  "我军有六个装甲师", "敌军有三个装甲师"])
+def test_grounding_readable_chinese_rejects_mixed_and_unbound_claims(text):
+    rows, rewrite = answer.validate(reply(line(text, kind="advice")), GROUND_READABLE, GROUND_READABLE, "")
+    assert rows == [] and rewrite is True
+
+
+@pytest.mark.parametrize("text", ["先拿下制空权再进攻", "建议依托地形防御", "装甲沿平原突破，利用地形",
+                                  "目前有120个师", "现有120个师", "还剩120个师", "燃料10%，政治点12",
+                                  "稳定度95%燃料10%"])
+def test_grounding_readable_chinese_keeps_supported_or_qualitative_advice(text):
+    facts = GROUND_READABLE | {"stability_pct": 95}
+    rows, rewrite = answer.validate(reply(line(text, kind="advice")), facts, facts, "")
+    assert rows and rewrite is False and any(clean(text) in t for _, t in rows)
+
+
+@pytest.mark.parametrize("unit", ["天", "个师", "件", "个军工厂", "%", "个百分点", "小时", "个船坞"])
+def test_wrap_keeps_game_quantity_with_unit(unit):
+    rows = answer.compact([("army", "甲" * 21 + "12" + unit)])
+    assert [text for _, text in rows] == ["甲" * 21, "12" + unit]

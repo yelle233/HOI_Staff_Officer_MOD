@@ -418,6 +418,7 @@ LRESULT CALLBACK GameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
     } else if (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS) {
         g_imeComposing = false;
+        if (msg == WM_KILLFOCUS) g_submitGate.LostFocus();
     } else if (msg == WM_KEYDOWN) {
         if (wp == VK_PROCESSKEY) {
             bool eat = g_eatImeBackDown || g_imeComposing || IsImeComposing(hwnd);
@@ -454,11 +455,18 @@ LRESULT CALLBACK GameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp) {
     if (code >= 0 && wp == PM_REMOVE) {
-        const MSG* m = reinterpret_cast<const MSG*>(lp);
-        if (m->message == WM_KILLFOCUS || m->message == WM_LBUTTONDOWN ||
+        MSG* m = reinterpret_cast<MSG*>(lp);
+        bool consume = false;
+        if (m->message == WM_KILLFOCUS && m->hwnd == g_gameWindow) {
+            g_submitGate.LostFocus();
+        } else if (m->message == WM_KILLFOCUS || m->message == WM_LBUTTONDOWN ||
             m->message == WM_RBUTTONDOWN || m->message == WM_SYSKEYDOWN ||
             (m->message == WM_KEYDOWN && (m->wParam == VK_ESCAPE || m->wParam == VK_TAB))) {
             g_submitGate.Cancel();
+        } else if (m->message == WM_KEYUP && m->hwnd == g_gameWindow && m->wParam == VK_RETURN) {
+            consume = g_submitGate.Release();
+        } else if (m->message == WM_CHAR && m->hwnd == g_gameWindow && m->wParam == '\r') {
+            consume = g_submitGate.Held();
         } else if (m->message == WM_KEYDOWN && m->hwnd == g_gameWindow && GetFocus() == g_gameWindow) {
             bool composing = g_imeComposing || IsImeComposing(g_gameWindow);
             if (m->wParam == VK_BACK || m->wParam == VK_PROCESSKEY) {
@@ -469,8 +477,13 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp) {
                     g_eatImeBackDown = true;
                 }
             } else if (m->wParam == VK_RETURN) {
-                g_submitGate.Enter(composing, (m->lParam & kEnterRepeatBit) != 0);
+                consume = g_submitGate.Enter(composing, (m->lParam & kEnterRepeatBit) != 0);
             }
+        }
+        if (consume) {
+            m->message = WM_NULL;
+            m->wParam = 0;
+            m->lParam = 0;
         }
     }
     return CallNextHookEx(g_enterHook, code, wp, lp);

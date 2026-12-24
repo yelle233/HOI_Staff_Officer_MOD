@@ -18,11 +18,14 @@ from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach, _SCOPE
 from .copilot.clausewitz import Block
 from .council import _LAWS
+from .diagnostics import Performance, calibration
 from .dialogue import LOCAL_COMMAND, Desk
+from .events import EventIndex, event_question
 from .facts import TAG, direct_experience, read_country
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
-from .materiel import CATEGORIES, FORMATIONS, RESOURCES as _MAT_RESOURCES, SUPPORT, active_efficiency, divisions, national
+from .materiel import (CATEGORIES, FORMATIONS, RESOURCES as _MAT_RESOURCES, SUPPORT, active_efficiency, divisions,
+                       line_variant, national, variant_types, variants)
 from .observation import Observation, battle_lines, battle_topic, observe
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
@@ -50,6 +53,8 @@ TITLE = "随军参谋"
 RESTRICTED = "联机请先征得房主同意；本版本只读取你自己的国家数据。"
 OFFLINE_HINT = "未设置模型，目前只显示本地判断。"
 SETTINGS_HINT = "设置文件无法读取，请检查设置后重试。"
+EVENT_UNCHECKED = "未能核对当前事件与选项"
+EVENT_HINT = "鼠标放在弹窗中间，按 Alt+C 再问"
 GENERIC_FAILURE = "这次没有得到回答，请稍后再试。"
 FOCUS_UNKNOWN = "本地没有查到这个国策问题的可靠数据。"
 UNCHECKED = "未读取本国数据，无法核对提示"
@@ -78,7 +83,7 @@ ICON_MAP.update({
     "research": "GFX_research_icon",
     "war_support": "GFX_war_support_icon",
 })
-_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|建造在用|资源缺口)(?:还有|还剩|剩下|剩|有|是)?(?:多少|几个|几格|几点)?[？?。！!]*")
+_LOCAL_READING = re.compile(r"(?:我(?:的|国)?|全国|现在|目前)*(?:人力|政治点数?|指挥点数?|战争支持度|稳定度|燃料(?:库存)?|组织度|空闲科研槽|补给率|建造在用|资源缺口)(?:还有|还剩|剩下|剩|有|是)?(?:多少|几个|几格|几点)?[？?。！!]*")
 SOURCE_QUESTION = re.compile(r"(?:这个说法|这条|这个|这些)?(?:的)?(?:出处|来源|依据|从哪(?:里)?来(?:的)?|"
                              r"资料来源(?:是什么|在哪(?:里)?|哪里)?|这个说法从哪里来的)[？?。 ]*")
 MANUAL_BATTLE = re.compile(r"我方(?:进攻|战斗)修正[：:]\s*(渡河|跨河|地形|补给不足|要塞|天气|城市战|夜战|山地)\s*(-[0-9]{1,3}(?:\.[0-9]{1,2})?)%[？?。 ]*")
@@ -228,7 +233,16 @@ class _GameLabels:
 def _own_block(block, player):
     if not isinstance(block, Block):
         return False
-    return all(not block.values(k) or (player and block.get(k) == player) for k in ("owner", "country"))
+    for key in ("owner", "country"):
+        entries = [e for e in block.entries() if e.key == key]
+        if entries and not (len(entries) == 1 and entries[0].operator == "=" and entries[0].value == player):
+            return False
+    return True
+
+
+def _safe_tech_id(value):
+    return (re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value) is not None and not private_text(value)
+            and value not in ("slot", "technology", "research"))
 
 
 def _finite_num(value, low=0):
@@ -260,18 +274,81 @@ def _fmt_factories(active, req, unit):
     return ""
 
 
-def _extract_mil_lines(country, player, labels):
+_LABEL_PREFIX = re.compile(r"^(依据|现状|建议|操作|阶段)[:：](.*)$", re.S)
+_TOPIC_ICONS = (
+    (re.compile(r"燃料|燃油"), "fuel"), (re.compile(r"人力|兵员"), "manpower"), (re.compile(r"补给"), "supply"),
+    (re.compile(r"铁路"), "railway"), (re.compile(r"稳定度"), "stability"),
+    (re.compile(r"战争支持|战支"), "war_support"), (re.compile(r"组织度"), "organisation"),
+    (re.compile(r"政治点|政治力量"), "political_power"), (re.compile(r"指挥点|指挥力"), "command_power"),
+    (re.compile(r"国策"), "focus"), (re.compile(r"(?<!海)军工|军用工厂"), "mil_factory"),
+    (re.compile(r"民工|民用工厂"), "civ_factory"), (re.compile(r"科研|科技"), "research"),
+)
+_DETAILED = re.compile(r"路线|攻略|全面|全局|体检|详细|展开|清单|所有|都有哪些|阶段计划|装备趋势|数据核对|性能|出处|继续")
+
+
+def _topic_icon(icon, text):
+    """The exact topic in the text wins. Otherwise a named icon only where it describes the text."""
+    if icon.startswith("flag:") or not icon:
+        return icon
+    if re.match(r"^(?:事件|建议选|未能核对当前事件|依据[:：]弹窗)", text):
+        return ""
+    for pattern, name in _TOPIC_ICONS:
+        if pattern.search(text):
+            return name
+    if re.search(r"船坞|潜艇|舰队|运输船|造舰|空军|海军|战斗机|轰炸机", text):
+        return ""
+    if icon == ARMY and not re.search(r"陆军|师团|步兵|装甲师|进攻|战斗|阵地|部队", text):
+        return ""
+    return icon
+
+
+def _model_lines(question, lines):
+    detailed = _DETAILED.search(question) or event_question(question)
+    limit = MAX_LINES if detailed else MAX_LOCAL_LINES
+    if len(lines) > limit and lines and lines[-1] == _SCOPE:
+        lines = list(lines[:limit - 1]) + [_SCOPE]
+    # A model label alone is not evidence for a sprite; preserve verified national flags.
+    return [(icon if icon.startswith("flag:") else _topic_icon(ARMY, text), text)
+            for icon, text in compact(lines, max_lines=limit)]
+
+
+def _effect_text(option):
+    if not option["effects"]:
+        return "效果未核实"
+    text = "；".join(option["effects"])
+    return text + "，另有效果待核对" if option["partial"] else text
+
+
+def _render_event(popup, advice):
+    options = popup["options"]
+    lines = [(ARMY, f"事件：{popup['title']}")]
+    sources = [(ARMY, "依据：弹窗文字与本机事件规则")]
+    if advice is not None:
+        index, reason = advice
+        lines.append((ARMY, f"建议选：{options[index]['text']}" + (f"，{reason}" if reason else "")))
+        sources.append((ARMY, "依据：本国摘要与模型建议，需核对"))
+    for option in options:
+        lines.append((ARMY, f"{option['text']}：{_effect_text(option)}"))
+    return compact(lines), sources
+
+
+def _extract_mil_lines(country, player, labels, types=None, amounts=None):
     prod = country.block("production")
     if prod is None or not _own_block(prod, player):
         return []
     out = []
-    for line in prod.blocks("military_lines"):
+    for index, line in enumerate(prod.blocks("military_lines"), 1):
         if not _own_block(line, player):
             continue
         eq = line.block("equipment")
         eq_type = eq.get("type") if eq is not None and _own_block(eq, player) else None
         arch = line.get("archetype")
-        title = labels.name(eq_type) or labels.name(arch) or "装备"
+        variant = line_variant(line, player)
+        token = (types or {}).get(variant) if variant is not None else None
+        direct = labels.name(eq_type) or labels.name(arch)
+        title = labels.name(token) or direct
+        if not title:
+            title = f"第{index}条未识别型号" if variant is not None else "装备"
         active = line.get("active_factories")
         req = line.get("requested_factories")
         fac = _fmt_factories(active, req, "厂")
@@ -286,15 +363,16 @@ def _extract_mil_lines(country, player, labels):
         short = _line_shortage(line, player)
         if short:
             notes.append(short)
-        suffix = f"({','.join(notes[:2])})" if notes else ""
+        amount = (amounts or {}).get(variant) if variant is not None else None
+        if amount is not None:
+            notes.append(f"变体库存{amount}")
+        suffix = f"({','.join(notes)})" if notes else ""
         if fac or suffix:
             out.append(f"{title}: {fac}{suffix}")
-        if len(out) >= 12:
-            break
     return out
 
 
-def _extract_naval_lines(country, player, labels):
+def _extract_naval_lines(country, player, labels, types=None, amounts=None):
     prod = country.block("production")
     if prod is None or not _own_block(prod, player):
         return []
@@ -305,7 +383,9 @@ def _extract_naval_lines(country, player, labels):
                 continue
             eq = line.block("equipment")
             ship = line.block("ship")
+            variant = line_variant(line, player)
             candidates = (
+                (types or {}).get(variant) if variant is not None else None,
                 eq.get("type") if eq is not None and _own_block(eq, player) else None,
                 line.get("archetype"),
                 ship.get("definition") if ship is not None and _own_block(ship, player) else None,
@@ -316,21 +396,21 @@ def _extract_naval_lines(country, player, labels):
             )
             title = ""
             for cand in candidates:
-                if isinstance(cand, str):
-                    title = labels.name(cand)
-                    if title:
-                        break
+                title = labels.name(cand)
+                if title:
+                    break
             if not title:
-                title = "舰船改装" if prefix else "舰船"
+                title = (prefix + f"第{len(out) + 1}条未识别型号") if variant is not None else (
+                    "舰船改装" if prefix else "舰船")
             elif prefix and not title.startswith(prefix):
                 title = prefix + title
             fac = _fmt_factories(line.get("active_factories"), line.get("requested_factories"), "坞")
             short = _line_shortage(line, player)
-            suffix = f"({short})" if short else ""
+            amount = (amounts or {}).get(variant) if variant is not None else None
+            notes = [note for note in (short, f"变体库存{amount}" if amount is not None else "") if note]
+            suffix = f"({','.join(notes)})" if notes else ""
             if fac or suffix:
                 out.append(f"{title}: {fac}{suffix}")
-            if len(out) >= 10:
-                return out
     return out
 
 
@@ -349,19 +429,27 @@ def _extract_construction(country, player, labels):
         if not _own_block(row, player):
             continue
         btype = row.get("type")
+        nested = row.block("building")
+        if not isinstance(btype, str) and nested is not None and _own_block(nested, player):
+            btype = nested.get("template")
         title = labels.name(btype) if isinstance(btype, str) else ""
         if not title:
             title = "建筑"
         is_repair = row.get("repair") == "yes"
         key = (("修复" + title) if is_repair else title)
         active = row.get("active_factories")
-        fac = active if type(active) is int and active >= 0 else 0
-        prev_fac, prev_cnt = grouped.get(key, (0, 0))
-        grouped[key] = (prev_fac + fac, prev_cnt + 1)
+        prev_fac, prev_cnt, prev_unknown = grouped.get(key, (0, 0, 0))
+        if type(active) is int and active >= 0:
+            grouped[key] = (prev_fac + active, prev_cnt + 1, prev_unknown)
+        else:
+            grouped[key] = (prev_fac, prev_cnt + 1, prev_unknown + 1)
     out = []
-    for title, (fac, cnt) in list(grouped.items())[:8]:
+    for title, (fac, cnt, unknown) in list(grouped.items())[:8]:
         if fac > 0:
-            out.append(f"{title}: {fac}厂({cnt}处)")
+            text = f"{title}: {fac}厂({cnt - unknown}处)"
+            out.append(text + (f"，另有{unknown}处投入未知" if unknown else ""))
+        elif unknown:
+            out.append(f"{title}: 投入未知({unknown}处)")
         else:
             out.append(f"{title}: 排队{cnt}处")
     return out
@@ -383,7 +471,7 @@ def _extract_research(country, player, labels):
         tech_id = item.get("technology") if isinstance(item.get("technology"), str) else key
         if not isinstance(tech_id, str) or tech_id.lower() in ("empty", "none"):
             continue
-        title = labels.name(tech_id) or _plain(tech_id)
+        title = labels.name(tech_id) or (_plain(tech_id) if _safe_tech_id(tech_id) else "")
         if not title:
             continue
         prog = item.get("progress")
@@ -397,29 +485,35 @@ def _extract_research(country, player, labels):
     return out
 
 
-def _extract_equipment_stock(country, labels):
-    stocks = national(country)
+def _extract_equipment_stock(country, player, labels, types=None, amounts=None):
     rows = []
-    for arch, stock in stocks.items():
+    for arch, stock in national(country, player).items():
         if stock is None:
             continue
         title = labels.name(arch)
         if not title:
             continue
-        net = ""
-        if stock.net is not None and stock.net != 0:
-            sign = "+" if stock.net > 0 else ""
-            net = f"(日净{sign}{stock.net:g})"
-        if stock.shortage is not None and stock.shortage > 0:
-            rows.append((0, -stock.shortage, f"{title}: 缺{int(round(stock.shortage))}{net}"))
-        elif stock.amount is not None:
-            rows.append((1, -stock.amount, f"{title}: 库{int(round(stock.amount))}{net}"))
+        parts = []
+        if stock.shortage is not None:
+            parts.append(f"缺{stock.shortage}")
+        if stock.amount is not None:
+            parts.append(f"库{stock.amount}")
+        if stock.net is not None:
+            parts.append(f"日净{stock.net:+}" if stock.net else "日净0")
+        if parts:
+            short = stock.shortage or 0
+            rows.append((0 if short > 0 else 1, -short, f"{title}: {' '.join(parts)}"))
+    for key, amount in (amounts or {}).items():
+        if amount is None:
+            continue
+        name = labels.name((types or {}).get(key))
+        rows.append((2, 0, f"{name or '未识别型号'}变体库存{amount}"))
     rows.sort(key=lambda item: (item[0], item[1]))
-    return [text for _, _, text in rows[:10]]
+    return [text for _, _, text in rows]
 
 
-def _extract_army_composition(country, labels):
-    divs, _ = divisions(country)
+def _extract_army_composition(country, player, labels):
+    divs, _ = divisions(country, player)
     if not divs:
         return []
     counts = Counter()
@@ -528,10 +622,13 @@ class Session:
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
         self.auto_alerts = auto_alerts
         self.llm_first = llm_first
+        self.events = None
+        self._capture_armed = False
         self._auto_probe = None
         self.anchor = None
         self.local = (None, None, 0)
@@ -572,6 +669,9 @@ class Session:
             self.hint = "游戏还没有准备好文字和面板功能，请进入主菜单或对局后稍等。"
             return False
         self.game_dir = Path(exe).parent
+        self.performance = Performance()
+        self.events = EventIndex(self.game_dir)
+        self._capture_armed = False
         self.pid = pid
         self.encoding = self._read_encoding()
         if self.encoding is None:
@@ -594,6 +694,7 @@ class Session:
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
         self._auto_probe = None
@@ -657,26 +758,38 @@ class Session:
             if local != self.local:
                 self._refresh(local, None)
         self._sync_capture(self.local)
-        if self.paused and self.auto_alerts and self.local[0] in ("single", "multi"):
-            if self._auto_probe is None or now - self._auto_probe >= ALERT_ACTIVE_INTERVAL:
-                self._auto_probe = now
-                player = self._read_player()
-                if player is not None:
-                    self.player = player
-                    self._accept(player)
-                    self._check_alerts()
-        alert_wait = ALERT_ACTIVE_INTERVAL if self.alerts.active else ALERT_INTERVAL
-        if not self.paused and self.anchor is not None and now - self.anchor >= alert_wait:
-            self.anchor = now
-            self._check_alerts()
-        # A question already queued when the frame appeared cannot belong to that frame.
+        # Serve a queued question first: its fresh snapshot can also satisfy a due alert.
         ticket = self.capture.ticket() if self.capture is not None else None
         ready, self._ready_ticket = self._ready_ticket, None
         question = self._poll()
         if question is _EMPTY:
             self._ready_ticket = ticket
         elif question:
+            started = self.clock()
+            previous = self.history[0] if self.history else None
             self._handle(question, ticket if ticket == ready else None)
+            if self.history and self.history[0] is not previous and self.history[0][0] not in ("性能", "性能诊断"):
+                self.performance.answer_seconds = self.clock() - started
+            return
+
+        if self.paused and self.auto_alerts and self.local[0] in ("single", "multi"):
+            if self._auto_probe is None or now - self._auto_probe >= ALERT_ACTIVE_INTERVAL:
+                self._auto_probe = now
+                player = self._read_player()
+                if player is not None:
+                    self.player = player
+                    self.paused = False
+                    self.anchor = now
+                    self._check_alerts(now)
+        if not self.paused and self._alert_due(now):
+            self.anchor = now
+            self._check_alerts(now)
+
+    def _alert_due(self, now):
+        if self.paused:
+            return self.auto_alerts and self.local[0] in ("single", "multi")
+        interval = ALERT_ACTIVE_INTERVAL if self.alerts.active else ALERT_INTERVAL
+        return self.anchor is not None and now - self.anchor >= interval
 
     def _poll(self):
         try:
@@ -708,6 +821,11 @@ class Session:
             self._clear()
             return
         local, player = self._sync()
+        if question in ("性能", "性能诊断"):
+            self._drop_frame()
+            self.sources = []
+            self._push_round(question, self.performance.lines(), player)
+            return
         self._write(KEY_STATUS, STATUS_THINKING)
         if question in (ALERTS_COMMAND, MORE_COMMAND):
             self._drop_frame()
@@ -743,10 +861,22 @@ class Session:
             self.sources = []
             self._push_round(question, compact([(ARMY, previous), (ARMY, "换了战斗请重新悬停后按 Alt+C")]), player)
             return
+        read_at = self.clock()
         facts, country = self._read_country(player)
+        if player and not re.match(r"^(?:数据核对|装备\s*核对)", question):
+            if self.desk.strategy.observe(country, player):
+                self._refresh(local, player)
+                self.desk.strategy.observe(country, player)
         frame = self._take_frame(ticket)
         try:
-            lines, sources = self._answer(raw, question, facts, frame, local, player, country)
+            if question.startswith("数据核对"):
+                self.desk.change_topic()
+                report, question = question[len("数据核对"):], "数据核对"
+                enriched = self._enrich_facts(facts, country, player)
+                lines = compact(calibration(enriched, country, player, report))
+                sources = [(ARMY, "依据：本机读取的本国数据")] if country is not None else []
+            else:
+                lines, sources = self._answer(raw, question, facts, frame, local, player, country)
         finally:
             self._drop_frame()
         if not self.connected:
@@ -762,6 +892,9 @@ class Session:
             self._refresh(after_local, after_player)
             return
         self.sources = sources
+        if facts and self._alert_due(read_at):
+            self.anchor = read_at
+            self._update_alerts(facts, read_at)
         self._accept(player)
         self._push_round(question, lines, player)
 
@@ -777,8 +910,8 @@ class Session:
         def campaign():
             return self._same_campaign(local, player)
 
-        if self.llm_first and self._llm_ready():
-            return self._answer_llm_first(raw, question, facts, frame, player, country, valid, campaign)
+        if event_question(question) and not LOCAL_COMMAND.search(question):
+            return self._event(facts, frame, valid)
 
         def choose(report):
             if not (country is not None and player and self.supported and local[0] in ("single", "multi")):
@@ -801,6 +934,7 @@ class Session:
 
         direct = _LOCAL_READING.fullmatch(question) or direct_experience(question)
         hint = None
+        failed = False
         try:
             reply = self.desk.answer(question, country, facts, player, self.focus, choose)
             if reply is None and not direct:
@@ -811,10 +945,25 @@ class Session:
             self.desk.change_topic()
             self._reset_focus()
             reply = [(ARMY, "本次明细无法核对，请重试")], []
+            failed = True
+        if self.llm_first and self._llm_ready() and not failed and not hint and not direct and (
+                reply is None or question.rstrip("？?。 ") == "生产线效率"):
+            return self._answer_llm_first(raw, question, facts, frame, player, country, valid, campaign,
+                                          reply[0] if reply else ())
         if reply is not None:
             self.coach.reset()
             lines, sources = reply
             return compact(lines), sources
+        if direct:
+            try:
+                direct_lines = diagnose(question, facts)
+            except Exception:
+                direct_lines = []
+            if direct_lines:
+                if not direct_experience(question):
+                    direct_lines = direct_lines[:2]
+                self.coach.remember_reading(question, facts)
+                return compact(direct_lines), [(ARMY, "依据：本机读取的本国数据")]
         if self.focus is not None:
             try:
                 lines, sources = self._focus(question, facts, frame, valid, campaign)
@@ -838,9 +987,6 @@ class Session:
             local_lines = diagnose(question, facts)
         except Exception:
             local_lines = []
-        if local_lines and direct:
-            self.coach.remember_reading(question, facts)
-            return compact(local_lines), [(ARMY, "依据：本机读取的本国数据")]
         if hint:
             self.coach.reset()
             return compact([hint] + local_lines), [(ARMY, "依据：本局目标与可用的本国读数")]
@@ -853,7 +999,32 @@ class Session:
             return [("", GENERIC_FAILURE)], []
         if lines == [PRIVATE_REPLY]:
             return lines, []
-        return compact(lines or []), []
+        return _model_lines(question, lines or []), []
+
+    def _event(self, facts, frame, valid):
+        """Read the visible popup once. The model may only choose one of its visible labels."""
+        self.desk.change_topic()
+        self.coach.reset()
+        unchecked = ([(ARMY, EVENT_UNCHECKED), (ARMY, EVENT_HINT)], [])
+        if self.events is None:
+            self.events = EventIndex(self.game_dir)
+        if not valid():
+            return unchecked
+        try:
+            rows = frame.read()
+            if not valid() or not rows:
+                return unchecked
+            popup = self.events.match(rows)
+        except Disconnected:
+            raise
+        except Exception:
+            return unchecked
+        if popup is None or not valid():
+            return unchecked
+        advice = self.coach.advise_event(facts, popup, valid) if len(popup["options"]) >= 2 else None
+        if not valid():
+            return unchecked
+        return _render_event(popup, advice)
 
     def _llm_ready(self):
         try:
@@ -865,7 +1036,7 @@ class Session:
         except Exception:
             return False
 
-    def _gather_local_intel(self, question, facts, frame, player, country, valid, campaign):
+    def _gather_local_intel(self, question, facts, frame, player, country, valid, campaign, line_rows=()):
         """Collect verified local game-file facts as context for the LLM without hijacking the answer."""
         intel = []
 
@@ -895,23 +1066,15 @@ class Session:
                 raise
             except Exception:
                 pass
-        if self.desk is not None and len(intel) < 6:
-            try:
-                reply = self.desk.answer(question, country, facts, player, self.focus, lambda report: None)
-                if reply is not None:
-                    add_rows(reply[0])
-            except Disconnected:
-                raise
-            except Exception:
-                pass
+        add_rows(line_rows)
         return intel
 
-    def _answer_llm_first(self, raw, question, facts, frame, player, country, valid, campaign):
+    def _answer_llm_first(self, raw, question, facts, frame, player, country, valid, campaign, line_rows=()):
         """Route every gameplay question directly to the LLM, supplying live country facts + local game intel."""
         if not campaign():
             return [], []
         enriched = self._enrich_facts(facts, country, player)
-        intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign)
+        intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign, line_rows)
         if intel:
             enriched["local_intel"] = intel
         if not campaign():
@@ -920,6 +1083,7 @@ class Session:
             fallback = [row for row in diagnose(question, facts) if row != _SCOPE]
         except Exception:
             fallback = []
+        fallback = [(ARMY, text) for text in intel] or fallback
         try:
             lines = self.coach.ask(raw, enriched, fallback)
         except Exception:
@@ -929,10 +1093,10 @@ class Session:
         sources = [(ARMY, "依据：本国实时数据与AI综合分析")]
         if intel:
             sources.append((ARMY, "依据：本机游戏规则补充"))
-        return compact(lines or []), sources
+        return _model_lines(question, lines or []), sources
 
     def _enrich_facts(self, facts, country=None, player=None):
-        if not facts:
+        if not facts and (country is None or not player):
             return facts
         enriched = dict(facts)
         current = facts.get("current")
@@ -977,13 +1141,20 @@ class Session:
                 enriched["active_spirits"] = spirits
         if country is not None and player:
             labels = self.labels or _GameLabels(self.game_dir)
+            try:
+                types = variant_types(country, player)
+                amounts = {key: amount for key, amount in variants(country, player).items()
+                           if types.get(key) is not None}
+            except Exception:
+                types, amounts = {}, {}
+            enriched.setdefault("tag", player)
             for key, fn in (
-                ("mil_lines", lambda: _extract_mil_lines(country, player, labels)),
-                ("naval_lines", lambda: _extract_naval_lines(country, player, labels)),
+                ("mil_lines", lambda: _extract_mil_lines(country, player, labels, types, amounts)),
+                ("naval_lines", lambda: _extract_naval_lines(country, player, labels, types, amounts)),
                 ("construction_queue", lambda: _extract_construction(country, player, labels)),
                 ("active_research", lambda: _extract_research(country, player, labels)),
-                ("equipment_stock", lambda: _extract_equipment_stock(country, labels)),
-                ("army_composition", lambda: _extract_army_composition(country, labels)),
+                ("equipment_stock", lambda: _extract_equipment_stock(country, player, labels, types, amounts)),
+                ("army_composition", lambda: _extract_army_composition(country, player, labels)),
             ):
                 try:
                     items = fn()
@@ -1148,7 +1319,7 @@ class Session:
 
     def _sync_capture(self, local):
         wanted = (self.supported and self.connected and local[0] in ("single", "multi")
-                  and not self.paused and self.player is not None)
+                  and not self.paused and self.player is not None and self._capture_armed)
         if wanted and self.capture is None:
             try:
                 capture = self.capture_factory(self.pid, self.exe)
@@ -1187,6 +1358,7 @@ class Session:
         if player is None:
             return
         self.paused = False
+        self._capture_armed = True
         if self.anchor is None:
             self.anchor = self.clock()
 
@@ -1223,13 +1395,16 @@ class Session:
         return local, player
 
     def _refresh(self, local, player):
+        self.performance = Performance()
         self.coach.reset()
         self.desk.reset()
         self._reset_visual()
         self.close_capture()
+        self._capture_armed = False
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
         self._auto_probe = None
@@ -1244,6 +1419,7 @@ class Session:
         self._auto_probe = None
 
     def _clear(self):
+        self.performance = Performance()
         self.coach.reset()
         self.desk.reset()
         self._reset_visual()
@@ -1286,11 +1462,18 @@ class Session:
             self.more = self.more[ALERTS_SHOWN_FIRST:]
         self._push_round(MORE_COMMAND, lines, None)
 
-    def _update_alerts(self, facts):
+    def _update_alerts(self, facts, now=None):
         before = self.alerts.active.copy()
         new = self.alerts.update(facts)
         if self.alerts.active != before:
             self.more = []
+        keys = tuple(self.alerts.active)
+        now = self.clock() if now is None else now
+        if tuple(before) != keys or len(keys) < 2:
+            self._alert_index, self._alert_since = 0, now
+        elif now - self._alert_since >= ALERT_ACTIVE_INTERVAL:
+            self._alert_index = (self._alert_index + 1) % len(keys)
+            self._alert_since = now
         self._write(KEY_TITLE, self._title())
         self._write(KEY_ALERT, self._alert_bubble())
         if self.had_alerts and not self.alerts.active:
@@ -1303,11 +1486,12 @@ class Session:
         active = list(self.alerts.active.values())
         if not active:
             return ""
-        icon, body = active[0]
-        prefix = "§Y【紧急(%d)】§!" % len(active) if len(active) > 1 else "§Y【紧急】§!"
+        index = self._alert_index % len(active)
+        icon, body = active[index]
+        prefix = "§Y【紧急%d/%d】§!" % (index + 1, len(active)) if len(active) > 1 else "§Y【紧急】§!"
         return prefix + self._render(icon, body, self.player)
 
-    def _check_alerts(self):
+    def _check_alerts(self, now=None):
         self._require_process()
         local = self._local_campaign()
         player = self._read_player()
@@ -1319,7 +1503,7 @@ class Session:
             return
         facts = self._read_facts(player)
         if facts:
-            self._update_alerts(facts)
+            self._update_alerts(facts, now)
 
     def _title(self):
         count = len(self.alerts.active)
@@ -1345,16 +1529,22 @@ class Session:
     def _read_country(self, player):
         if not player:
             return {}, None
+        started = self.clock()
         body = self._probe("country", player)
+        received = self.clock()
         if not isinstance(body, str) or not body:
+            self.performance.read(None, received - started, None)
             return {}, None
-        _, _, text = body.partition("\x1f")
-        return read_country(player, text)
+        prefix, sep, text = body.partition("\x1f")
+        result = read_country(player, text)
+        self.performance.read(prefix if sep else None, received - started, self.clock() - received)
+        return result
 
     def _require_process(self):
         status = _status_dict(self._probe("status"))
         if not status or status.get("pid") != self.pid or status.get("supported") is False:
             raise Disconnected("game process changed")
+        self.performance.sample(status.get("present_count"), self.clock())
 
     # ------------------------------------------------------------ writes
 
@@ -1409,26 +1599,33 @@ class Session:
         verdict = _VERDICT_PREFIX.match(body)
         if verdict and verdict.group(1):
             return "§Y结论：§!" + verdict.group(1)
+        label = _LABEL_PREFIX.match(body)
+        if label:
+            color = "g" if label.group(1) in ("依据", "现状") else "Y"
+            return "§%s%s：§!%s" % (color, label.group(1), label.group(2))
         match = _STEP_PREFIX.match(body)
         if match:
             return "§Y%s§! %s" % (match.group(1), match.group(2)) if match.group(2) else body
         return body
 
-    def _render(self, icon, body, player):
+    def _render(self, icon, body, player, shown=True):
         styled = self._format_body(body)
         if icon.startswith("flag:"):
             tag = icon[5:]
             return "@%s %s" % (tag, styled) if player and tag == player else styled
-        name = self.icons.get(icon) or self.icons.get(ARMY)
+        name = self.icons.get(_topic_icon(icon, body)) if shown else None
         return "%s%s %s" % (POUND, name, styled) if name else styled
 
     def _push_round(self, question, lines, player):
         asked = question if len(question) <= MAX_ASKED else question[:MAX_ASKED - 1] + "…"
         rendered = []
+        previous = None
         for idx, (icon, text) in enumerate(lines):
             if idx == 1 and _VERDICT_PREFIX.match(lines[0][1]) and _STEP_PREFIX.match(text):
                 rendered.append("")
-            rendered.append(self._render(icon, text, player))
+            key = icon if icon.startswith("flag:") else _topic_icon(icon, text)
+            rendered.append(self._render(icon, text, player, shown=key != previous))
+            previous = key
         self.history.insert(0, (asked, rendered))
         del self.history[HISTORY_ROUNDS:]
         self._write_log()

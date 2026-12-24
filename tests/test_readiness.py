@@ -724,3 +724,14 @@ def test_a_product_less_action_question_names_the_overall_ratio_leader_without_a
     report = desk().answer("哪个师最缺装备，应该调哪条生产线？", c)
     text = texts(report.rows)
     assert "第二师" in text and "30%" in text and "指定一种装备" in text and report.comparison is None
+
+
+def test_id_only_line_takes_its_archetype_from_the_stock_design():
+    from advisor.copilot.clausewitz import parse
+    from advisor.materiel import lines
+
+    country = parse(
+        'tag=GER production={ military_lines={ active_factories=6 equipment_variant_index={id=1058 type=70} } '
+        'equipments={ equipment={ id={id=1058 type=70} type=infantry_equipment_1 amount=120 } } }'
+    )
+    assert lines(country)[0].archetype == "infantry_equipment"

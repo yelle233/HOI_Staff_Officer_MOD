@@ -204,3 +204,52 @@ def test_all_foreign_divisions_omit_the_count_and_an_empty_units_block_keeps_zer
 def test_a_foreign_technology_slot_never_counts_as_an_idle_research_slot():
     assert "idle_research" not in snapshot("GER", "technology={slots={owner=FRA empty={}}}")
     assert "idle_research" not in snapshot("GER", "technology={slots={empty={owner=FRA}}}")
+
+
+def test_country_shape_lists_schema_without_values_names_or_foreign_shapes():
+    from advisor.facts import country_shape, read_country
+
+    text = (
+        'production={ military_lines={ equipment_variant_index={id=1058 type=70} active_factories=6 } '
+        ' military_lines={ owner=FRA active_factories=9 } '
+        ' equipments={ equipment={ id={id=1058 type=70} type=infantry_equipment_1 amount=120 } } } '
+        'units={ division={ name="secret name" id=1 regiments={ infantry={} } } } '
+        'zzcustom={ secret=1 } date="1943.5.1.7" at_war=yes'
+    )
+    _, country = read_country("GER", text)
+    shape = country_shape(country, "GER")
+    assert shape == sorted(shape) and len(shape) == len(set(shape))
+    assert "production.military_lines:block" in shape
+    assert "production.military_lines.equipment_variant_index.id:int" in shape
+    assert "production.equipments.equipment.type:str" in shape
+    assert "units.division.*:str" in shape
+    assert not any("owner" in s or "zzcustom" in s or "secret" in s or "FRA" in s or "1058" in s for s in shape)
+
+
+@pytest.mark.parametrize("date", ['"1943.13.1"', '"1943.5.1.24"', '"19430.5.1"', '"1943.5"'])
+def test_malformed_dates_give_no_game_year(date):
+    assert "game_year" not in snapshot("GER", f"date={date} command_power=5")
+
+
+def test_a_valid_date_and_a_direct_war_flag_are_exposed_without_invention():
+    facts = snapshot("GER", 'date="1943.5.1.7" at_war=yes')
+    assert facts["game_year"] == 1943
+    out = brief("局势", facts)
+    assert out["game_year"] == 1943 and out["at_war"] is True
+    no_war = brief("局势", snapshot("GER", 'date="1943.5.1" at_war=no command_power=5'))
+    assert no_war["at_war"] is False
+    assert "opponent" not in str(out) and "敌" not in str(out)
+
+
+def test_brief_omits_rows_that_do_not_fit_rather_than_cutting_numbers():
+    long_row = "装备: 6厂(缺" + "9" * 120 + ")"
+    short_row = "步兵装备: 6厂(缺800)"
+    out = brief("q", {"equipment_stock": [long_row, short_row]})
+    assert out["equipment_stock"] == [short_row]
+    assert out["equipment_stock_omitted"] == 1
+
+
+def test_a_duplicate_owner_on_a_line_refuses_the_whole_country_read():
+    text = ('production={ military_lines={ archetype=motorized_equipment active_factories=9 '
+            'owner=GER owner=FRA } }')
+    assert snapshot("GER", text) == {}

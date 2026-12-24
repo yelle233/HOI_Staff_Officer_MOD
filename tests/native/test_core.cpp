@@ -145,6 +145,30 @@ int main() {
 
     {
         core::SubmitGate gate;
+        CHECK(!gate.Enter(false, false));
+        CHECK(!gate.Release());
+        gate.Edited();
+        CHECK(!gate.Enter(true, false));
+        CHECK(!gate.Enter(false, true));
+        CHECK(gate.Enter(false, false));
+        CHECK(gate.Held());
+        CHECK(gate.Take());
+        CHECK(gate.Enter(false, true));
+        CHECK(!gate.Take());
+        CHECK(gate.Release());
+        CHECK(!gate.Release());
+        CHECK(!gate.Enter(false, false));
+        gate.Edited();
+        gate.Cancel();
+        CHECK(!gate.Enter(false, false));
+        gate.Edited();
+        CHECK(gate.Enter(false, false));
+        gate.LostFocus();
+        CHECK(!gate.Take() && !gate.Held());
+    }
+
+    {
+        core::SubmitGate gate;
         gate.Enter(false, false);
         CHECK(!gate.Take());
         gate.Edited();

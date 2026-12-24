@@ -11,7 +11,7 @@ from .strategy import Strategy
 
 
 # Do not turn a goal or a malformed manual report containing "查 Wiki" into a lookup.
-LOCAL_COMMAND = re.compile(r"这局我想|(?:本局的?|这局的?|我的|设定|更换|取消)(?:长期)?目标|装备\s*核对")
+LOCAL_COMMAND = re.compile(r"这局我想|(?:本局的?|这局的?|我的|设定|更换|取消)(?:长期)?目标|装备\s*核对|趋势|阶段计划|本局计划|战略计划|^当前阶段(?:$|[\s:：,，？?])|装备变化")
 _DETAIL = re.compile(r"(?:这|那)条线|第[\d一二三四五六七八九十]+条(?:生产)?线|"
                      r"它的(?:编制|库存|日产|全国缺口|日净增)|该线的(?:库存|日产|全国缺口|日净增)|"
                      r"第[\d一二三四五六七八九十百]+(?:步兵|装甲|机械化|摩托化|骑兵|山地)?师|"

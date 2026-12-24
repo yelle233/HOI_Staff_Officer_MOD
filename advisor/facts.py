@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from datetime import datetime
 
 from .copilot.clausewitz import Block, parse
 from .copilot.errors import CopilotError
@@ -85,6 +86,11 @@ def _scoped(country, key, tag):
     return block if block is not None and _own(block, tag) else None
 
 
+def _direct(block, key):
+    entries = [e for e in block.entries() if e.key == key]
+    return entries[0].value if len(entries) == 1 and entries[0].operator == "=" else None
+
+
 def _unique(block, names):
     # Clausewitz lists legitimately repeat keys. Only scalar readings and singleton containers must be unique.
     seen = set()
@@ -95,12 +101,29 @@ def _unique(block, names):
             seen.add(entry.key)
 
 
+def game_date(country):
+    date = _direct(country, "date")
+    if isinstance(date, str) and re.fullmatch(r"[12]\d{3}\.\d{1,2}\.\d{1,2}(?:\.\d{1,2})?", date):
+        try:
+            return datetime(*map(int, date.split(".")))
+        except ValueError:
+            pass
+    return None
+
+
 def _read(country, tag):
     facts = {"tag": tag}
     _unique(country, {"politics", "political_power", "command_power", "stability", "war_support",
                       "surrender_progress", "manpower", "equipment_deficit", "fuel_status", "focus",
                       "technology", "research", "research_slot", "research_slots", "research_status",
                       "units", "production", "experience_status"})
+
+    date = game_date(country)
+    if date is not None:
+        facts["game_year"] = date.year
+    war = _direct(country, "at_war")
+    if war in ("yes", "no"):
+        facts["at_war"] = war == "yes"
 
     def put(key, n, *, low=0, high=1e12, scale=1):
         if _number(n) and low <= n <= high:
@@ -274,14 +297,85 @@ def snapshot(tag, text):
     return read_country(tag, text)[0]
 
 
+_SHAPE_ROOTS = frozenset("production equipments equipment_stock stockpile technology research research_status units division_templates date at_war".split())
+_SHAPE_KEYS = _SHAPE_ROOTS | frozenset(
+    "military_lines naval_lines ship_refit_lines equipment equipment_variant_index variant id type "
+    "archetype amount shortage net_daily daily_output active_factories requested_factories "
+    "factory_efficiencies general_lines building template ship definition slots progress regiments "
+    "support division division_template division_template_id".split())
+_SHAPE_DEPTH = 8
+_SHAPE_BUDGET = 20000
+_SHAPE_PATHS = 256
+
+
+def _shape_kind(value):
+    if isinstance(value, Block):
+        return "block"
+    if isinstance(value, bool):
+        return "bool"
+    if type(value) is int:
+        return "int"
+    if type(value) is float:
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    return "other"
+
+
+def country_shape(country, tag):
+    """Schema only: sanitized paths and scalar types. Never values, counts, names, IDs or foreign blocks."""
+    paths, budget = set(), [_SHAPE_BUDGET]
+    try:
+        if not _own(country, tag):
+            return []
+    except ValueError:
+        return []
+
+    def walk(block, path, depth):
+        for entry in block.entries():
+            budget[0] -= 1
+            if budget[0] <= 0 or len(paths) >= _SHAPE_PATHS:
+                return
+            if entry.operator != "=" or entry.key in ("owner", "country"):
+                continue
+            if not path:
+                if entry.key not in _SHAPE_ROOTS:
+                    continue
+                name = entry.key
+            elif entry.key is None:
+                name = "[]"
+            else:
+                name = entry.key if entry.key in _SHAPE_KEYS else "*"
+            child = f"{path}.{name}" if path else name
+            if isinstance(entry.value, Block):
+                try:
+                    if not _own(entry.value, tag):
+                        continue
+                except ValueError:
+                    continue
+                paths.add(f"{child}:block")
+                if depth < _SHAPE_DEPTH:
+                    walk(entry.value, child, depth + 1)
+            else:
+                paths.add(f"{child}:{_shape_kind(entry.value)}")
+
+    walk(country, "", 1)
+    return sorted(paths)
+
+
 _BRIEF_NUMERIC_FIELDS = (
     "political_power", "command_power", "stability_pct", "war_support_pct", "surrender_pct",
     "manpower", "equipment_deficit", "fuel_pct", "progress", "completed_focus_count",
     "idle_research", "divisions", "supply_sample", "supply_min_pct", "critical_supply",
     "no_supply_days_count", "org_sample", "org_min", "active_mil", "requested_mil",
     "active_docks", "construction_active", "convoys", "num_ships",
-    "army_experience", "air_experience", "navy_experience",
+    "army_experience", "air_experience", "navy_experience", "game_year",
 )
+
+
+def _safe_row(value, limit):
+    text = _safe_label(value, limit + 1)
+    return text if text and len(text) <= limit else ""
 
 
 def _safe_label(value, limit=32):
@@ -294,14 +388,17 @@ def _safe_label(value, limit=32):
 _BRIEF_LIST_FIELDS = (
     ("active_laws", 4, 24),
     ("active_spirits", 6, 24),
-    ("mil_lines", 12, 44),
-    ("naval_lines", 10, 44),
+    ("mil_lines", 12, 96),
+    ("naval_lines", 10, 96),
     ("construction_queue", 8, 40),
     ("active_research", 8, 36),
-    ("equipment_stock", 10, 40),
+    ("equipment_stock", 10, 96),
     ("army_composition", 8, 40),
     ("local_intel", 6, 48),
 )
+
+
+_ROW_FIELDS = ("mil_lines", "naval_lines", "equipment_stock")
 
 
 def brief(question, facts):
@@ -323,10 +420,17 @@ def brief(question, facts):
     focus_name = _safe_label(facts.get("current_focus_name"), 32)
     if focus_name:
         result["current_focus"] = focus_name
+    if type(facts.get("at_war")) is bool:
+        result["at_war"] = facts["at_war"]
     for key, max_items, max_chars in _BRIEF_LIST_FIELDS:
         items = facts.get(key)
         if isinstance(items, list):
-            cleaned = [s for item in items[:max_items] if (s := _safe_label(item, max_chars))]
+            if key in _ROW_FIELDS:
+                cleaned = [s for item in items if (s := _safe_row(item, max_chars))][:max_items]
+                if len(items) > len(cleaned):
+                    result[key + "_omitted"] = len(items) - len(cleaned)
+            else:
+                cleaned = [s for item in items[:max_items] if (s := _safe_label(item, max_chars))]
             if cleaned:
                 result[key] = cleaned
     return result
@@ -342,12 +446,13 @@ SYSTEM = """你是《钢铁雄心4》资深老玩家兼随军参谋，像老手�
 回答时请直接结合上述真实游戏数据与老玩家经验综合分析；若 local_intel 提供了本机核实的国策前置、耗时或读数，优先采用这些准确事实。
 引用玩家当前局势数字时必须严格使用本轮摘要中的真实数据，未出现在摘要中的具体项不要瞎编。
 鼓励结合通用老玩家经验给出具体路线、编制、时间节点与机制数值（如36年早战、50政治点造宣称、70天国策、9步1炮等）。
+变体库存不是全国合计，未识别型号不得猜测，省略行不是零，缺口与日净增必须有明示，不将局部库存相加成全国。
 摘要仅含玩家本国数据，不含敌国兵力、局部地形和制空；涉及对手兵力或局部战线时，顺手提醒玩家核对即可，不要敷衍“未知”。
 排版要求：
-- 第1行必须以“结论：”开头，用一句简短的话直接给出核心判断（如“结论：10船坞偏散，建议集中造潜艇和运输船”）。
+- 第1行必须以“结论：”开头，用一句简短的话直接给出核心判断（如“结论：船坞分配偏散，建议集中造潜艇和运输船”）。若有已读取的本国事实，紧接一行以“依据：”开头，只引用已读取的数值。
 - 后续各行按优先级用“1. ”“2. ”“3. ”有序编号分条展开，每条只说一个动作或要点，控制在18个汉字以内，绝不把多条建议挤在同一行。
 只输出纯 JSON 对象，不要代码块或多余文字：{"lines":[{"icon":"army","kind":"advice","text":"结论：..."},{"icon":"mil_factory","kind":"advice","text":"1. ..."}]}。
-按问题复杂度输出 2 至 10 行（简单问题 2 至 5 行，路线/攻略/全面体检类问题 5 至 10 行）。
+按问题复杂度输出：简单读数或追问 1 至 2 行，常规问题不超过 4 行，路线、事件与全面分析最多 10 行。
 kind 只能为 fact 或 advice。icon 只能选 army、supply、organisation、manpower、stability、war_support、fuel、civ_factory、
 mil_factory、political_power、command_power、focus、railway、research。不要在 text 里加图标或特殊标记。"""
 
