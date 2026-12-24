@@ -382,7 +382,78 @@ def _resolve_game_dir():
 
 
 GAME_RUNNING_HINT = "钢铁雄心4 可能正在运行或无法确认进程状态，请先关闭游戏再继续。"
-PERMISSION_HINT = "复制文件失败（{error}）。请先关闭钢铁雄心4，然后右键“安装.bat”或“卸载.bat”，选择“以管理员身份运行”。"
+PERMISSION_HINT = "复制文件失败（{error}）。请先关闭钢铁雄心4，然后重新打开随军参谋.exe 再试；若仍失败，请以管理员身份运行随军参谋.exe（程序不会自动提升权限）。"
+
+
+@dataclass(frozen=True)
+class Status:
+    code: int
+    lines: tuple = ()
+
+
+ACTIONS = ("install", "update", "mod-only", "uninstall")
+
+
+def _build(action, base, user, game):
+    """Preflight every destination and return (plan, info). Nothing is written here."""
+    plan, info = [], {}
+    user = Path(user)
+    if action == "uninstall":
+        removed, skipped = uninstall_plugin(game, _plan=plan) if game is not None else ([], [])
+        info["removed"], info["skipped"] = removed, skipped
+        info["removed"] = removed + uninstall_mod(user, _plan=plan)
+        return plan, info
+    if action in ("install", "update") and game is not None:
+        info["dll"] = install_plugin(game, Path(base) / "payload" / PLUGIN_DLL, _plan=plan)
+    info["mod"] = install_mod(user, Path(base) / "payload" / "mod" / MOD_DIR, _plan=plan)
+    return plan, info
+
+
+def _messages(action, game, info):
+    if action == "uninstall":
+        lines = ["没有找到游戏目录，跳过插件卸载。"] if game is None else []
+        lines += ["已删除：%s" % path for path in info["removed"]]
+        return lines + ["未删除（不是本插件）：%s" % path for path in info["skipped"]]
+    lines = ["已放入插件：%s" % info["dll"]] if "dll" in info else []
+    return lines + ["已安装模组：%s" % info["mod"],
+                    "请打开启动器，在“模组”页启用“%s”。" % RELEASE_TITLE]
+
+
+def perform(action, base, user, game, *, _checked=False):
+    """Non-interactive install, update, mod-only or uninstall. The caller owns prompts and console output."""
+    if action not in ACTIONS:
+        return Status(2, ("未知操作，已停止，未做任何修改。",))
+    if not _checked and game_running():
+        return Status(3, (GAME_RUNNING_HINT,))
+    try:
+        if action in ("install", "update") and game is None:
+            return Status(4, ("没有找到游戏目录，已停止安装。",))
+        plan, info = _build(action, base, user, game)
+        # The game may have started during the directory prompt or preflight.
+        if game_running():
+            return Status(3, (GAME_RUNNING_HINT,))
+        _apply(plan)
+        return Status(0, tuple(_messages(action, game, info)))
+    except Refused as exc:
+        return Status(5, (str(exc),))
+    except OSError as exc:
+        return Status(6, (PERMISSION_HINT.format(error=exc),))
+
+
+def inspect(base, user, game):
+    """(state, detail) with no writes and no process check: choose, blocked, install, update or ready."""
+    if game is None or not (Path(game) / GAME_EXE).is_file():
+        return "choose", "没有找到游戏目录"
+    try:
+        plan, _ = _build("install", base, user, game)
+    except Refused as exc:
+        return "blocked", str(exc)
+    except OSError as exc:
+        return "blocked", PERMISSION_HINT.format(error=exc)
+    changed = [change for change in plan if change.before != change.after]
+    if not changed:
+        return "ready", "已是最新版本"
+    return ("update" if any(change.before for change in changed) else "install"), "需要写入游戏或模组文件"
 
 
 def main(argv, base=None):
@@ -397,46 +468,15 @@ def main(argv, base=None):
         print(GAME_RUNNING_HINT)
         return 3
     try:
-        plan = []
         game = None if action == "mod-only" else _resolve_game_dir()
-        if action == "install" and game is None:
-            print("没有找到游戏目录，已停止安装。")
-            return 4
         user = user_dir(documents_dir())
-        if action != "uninstall":
-            if game is not None:
-                dll = install_plugin(game, base / "payload" / PLUGIN_DLL, _plan=plan)
-            mod = install_mod(user, base / "payload" / "mod" / MOD_DIR, _plan=plan)
-        else:
-            removed, skipped = [], []
-            if game is None:
-                print("没有找到游戏目录，跳过插件卸载。")
-            else:
-                removed, skipped = uninstall_plugin(game, _plan=plan)
-            removed.extend(uninstall_mod(user, _plan=plan))
-
-        # The game may have started during the directory prompt or preflight.
-        if game_running():
-            print(GAME_RUNNING_HINT)
-            return 3
-        _apply(plan)
-        if action != "uninstall":
-            if game is not None:
-                print("已放入插件：%s" % dll)
-            print("已安装模组：%s" % mod)
-            print("请打开启动器，在“模组”页启用“%s”。" % RELEASE_TITLE)
-            return 0
-        for path in removed:
-            print("已删除：%s" % path)
-        for path in skipped:
-            print("未删除（不是本插件）：%s" % path)
-        return 0
-    except Refused as exc:
-        print(str(exc))
-        return 5
     except OSError as exc:
         print(PERMISSION_HINT.format(error=exc))
         return 6
+    result = perform(action, base, user, game, _checked=True)
+    for line in result.lines:
+        print(line)
+    return result.code
 
 
 if __name__ == "__main__":

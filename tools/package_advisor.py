@@ -14,13 +14,13 @@ else:  # python3 tools/package_advisor.py
 
 ROOT = pp.ROOT
 DEFAULT_DLL = pp.DEFAULT_DLL
-DEFAULT_OUT = ROOT / "dist" / "hoi4-staff-officer-0.4.1.zip"
+DEFAULT_OUT = ROOT / "dist" / "hoi4-staff-officer-0.4.2.zip"
 SOURCES = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",
     "advisor/__init__.py", "advisor/__main__.py", "advisor/setup.html",
     "advisor/settings.py", "advisor/transport.py", "advisor/focus.py",
     "advisor/guide.py", "advisor/coach.py", "advisor/events.py", "advisor/diagnostics.py", "advisor/trends.py",
-    "advisor/answer.py",
+    "advisor/answer.py", "advisor/providers.py", "advisor/desktop.py", "advisor/win32.py",
     "advisor/facts.py", "advisor/runtime.py", "advisor/capture.py", "advisor/observation.py",
     "advisor/dialogue.py", "advisor/readiness.py", "advisor/materiel.py",
     "advisor/council.py", "advisor/front.py", "advisor/strategy.py",
@@ -37,28 +37,8 @@ MOD_FILES = (
     "mod/ai_advisor/localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
 )
 PLUGIN = "payload/xinput1_3.dll"
-
-
-def _batch(*commands):
-    lines = [
-        "@echo off", "chcp 65001 >nul", 'cd /d "%~dp0"', *commands,
-        ":done", 'set "result=%errorlevel%"', "echo.", "pause", "exit /b %result%",
-    ]
-    return ("\r\n".join(lines) + "\r\n").encode("utf-8")
-
-
-def launchers():
-    python = r'"%~dp0python\python.exe"'
-    installer = python + r' "%~dp0probe\modinstall.py" '
-    advisor = python + " -m advisor"
-    settings = advisor + " --settings"
-    return {
-        "安装.bat": _batch(installer + "install", 'if not "%errorlevel%"=="0" goto done', settings),
-        "卸载.bat": _batch(installer + "uninstall"),
-        "设置模型.bat": _batch(settings),
-        "启动随军参谋.bat": _batch(advisor),
-        "仅安装模组.bat": _batch(installer + "mod-only"),
-    }
+GUI = "随军参谋.exe"
+GUI_LABELS = ("参谋主页", "模型设置", "保存并启用")
 
 
 def _runtime(embed_zip):
@@ -77,15 +57,16 @@ def _sources(dll):
     paths = {name: ROOT / name for name in SOURCES}
     paths.update({"payload/" + name: ROOT / name for name in MOD_FILES})
     paths[PLUGIN] = Path(dll)
+    paths[GUI] = Path(dll).with_name("staff_officer.exe")
     return paths
 
 
-def check(zip_path, *, embed_zip=None):
-    """Verify the complete file list, scripts and runtime without downloading anything."""
+def check(zip_path, *, embed_zip=None, dll=None):
+    """Verify names, text sources, runtime and the GUI's Chinese labels. With dll, the native files must also equal the build."""
     if embed_zip is None:
         embed_zip = pp.CACHE_DIR / pp.EMBED_NAME
-    sources = _sources(DEFAULT_DLL)
-    expected = launchers()
+    sources = _sources(dll if dll is not None else DEFAULT_DLL)
+    expected = {}
     problems = []
     try:
         expected.update(_runtime(embed_zip))
@@ -103,6 +84,11 @@ def check(zip_path, *, embed_zip=None):
                            for enc in ("utf-8", "utf-16-le")]
             for name in names & sources.keys():
                 data = archive.read(name)
+                if name == GUI and (not data.startswith(b"MZ")
+                                    or not all(t.encode("utf-16-le") in data for t in GUI_LABELS)):
+                    problems.append("missing Chinese dialog resources " + name)
+                if (name not in (PLUGIN, GUI) or dll is not None) and data != sources[name].read_bytes():
+                    problems.append("incorrect content " + name)
                 if any(path in data for path in local_paths):
                     problems.append("local path in " + name)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
@@ -120,14 +106,12 @@ def build(out_zip, dll, embed_zip):
         with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, data in _runtime(embed_zip):
                 archive.writestr(name, data)
-            for name, data in launchers().items():
-                archive.writestr(name, data)
             for name, path in _sources(dll).items():
                 if any(p.is_symlink() or p.is_junction() for p in (*reversed(path.parents), path)):
                     raise ValueError("refusing linked source " + name)
                 archive.write(path, name)
             names = set(archive.namelist())
-        problems = check(candidate, embed_zip=embed_zip)
+        problems = check(candidate, embed_zip=embed_zip, dll=dll)
         if problems:
             raise ValueError("\n".join(problems))
         if out_zip.is_symlink() or out_zip.is_junction():

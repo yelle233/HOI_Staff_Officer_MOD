@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from contextlib import contextmanager
@@ -250,7 +251,8 @@ def test_failed_replace_restores_only_the_written_credential(store, monkeypatch,
     assert err.value.code == "config"
     assert store.path.read_bytes() == saved and store.load() == REMOTE
     assert store.vault.data == previous
-    assert store.vault.reads == [settings._target(edited)]
+    old_reads = [settings._target(REMOTE)] if endpoint != REMOTE.endpoint else []
+    assert store.vault.reads == old_reads + [settings._target(edited)]
     assert store.key(REMOTE) == KEY
 
 
@@ -591,3 +593,205 @@ def test_read_percent_refuses_a_change_made_during_the_key_lookup(store, monkeyp
     send = Mock(return_value="-30%")
     assert read_percent(store, card(), lambda: True, send) == ""
     send.assert_not_called()
+
+
+DEEPSEEK = Profile("https://api.deepseek.com/v1", "deepseek-flash", provider="deepseek")
+
+
+def test_selecting_and_testing_an_inactive_profile_does_not_activate_it(store):
+    first = Profile("https://api.deepseek.com/v1", "deepseek-flash", provider="deepseek")
+    second = replace(first, provider="custom")
+    store.save(first, KEY, vision_model="vl", approved_endpoint=first.endpoint, web=True)
+    with pytest.raises(ModelError):
+        store.save(second, "")
+    store.save(second, "other")
+    ping = Mock(return_value="OK")
+    store.test_connection(first, "", send=ping)
+    ping.assert_called_once_with(first, KEY, [{"role": "user", "content": "Reply OK."}])
+    assert store.load() == second and store.key(first) == ""
+    assert not store.vision() and not store.web_enabled()
+    store.save(first, "", web=True)
+    assert store.load() == first and store.key(first) == KEY
+    store.remove("deepseek")
+    assert store.load() is None and store.saved("custom") == second
+    store.clear()
+    assert not store.vault.data
+
+
+def test_legacy_saved_key_is_consumed_without_copying_the_secret(tmp_path):
+    vault = FakeVault()
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"endpoint": DEEPSEEK.endpoint, "model": "deepseek-flash", "credential": True}),
+                    encoding="utf-8")
+    vault.write("HOI4StaffOfficer:" + hashlib.sha256(DEEPSEEK.endpoint.encode()).hexdigest(), KEY)
+    store = Store(path, vault)
+    loaded = store.load()
+    assert loaded == DEEPSEEK and store.key(loaded) == KEY
+    assert list(vault.data) == ["HOI4StaffOfficer:" + hashlib.sha256(DEEPSEEK.endpoint.encode()).hexdigest()]
+
+
+def test_unknown_provider_is_rejected_before_storing_or_loading(store, tmp_path):
+    with pytest.raises(ModelError):
+        store.save(replace(REMOTE, provider="nope"), KEY)
+    assert store.load() is None and not store.vault.data
+    store.path.write_text(json.dumps({"endpoint": REMOTE.endpoint, "model": "main", "provider": "nope"}),
+                          encoding="utf-8")
+    assert store.load() is None
+
+
+def test_same_provider_address_change_replaces_only_its_own_secret(store):
+    store.save(DEEPSEEK, KEY)
+    moved = replace(DEEPSEEK, endpoint="https://api.deepseek.com/v2")
+    with pytest.raises(ModelError):
+        store.save(moved, "")
+    store.save(moved, "replacement")
+    assert store.load() == moved and store.key(moved) == "replacement"
+    assert settings._target(DEEPSEEK) not in store.vault.data
+
+
+def test_two_providers_on_one_address_never_share_or_borrow_credentials(store):
+    first = DEEPSEEK
+    second = replace(first, provider="custom")
+    store.save(first, KEY)
+    store.save(second, "other")
+    assert store.saved("deepseek") == first and store.saved("custom") == second
+    assert len(store.vault.data) == 2
+    ping = Mock(return_value="OK")
+    store.test_connection(first, "", send=ping)
+    ping.assert_called_once_with(first, KEY, [{"role": "user", "content": "Reply OK."}])
+    with pytest.raises(ModelError):
+        store.save(replace(first, provider="openai"), "")
+    assert store.load() == second and store.key(second) == "other"
+
+
+def test_failed_save_of_an_inactive_provider_leaves_the_active_profile_untouched(store, monkeypatch):
+    store.save(REMOTE, KEY)
+    store.save(DEEPSEEK, "ds-key")
+    saved = store.path.read_bytes()
+    previous = store.vault.data.copy()
+
+    def deny_replace(source, destination):
+        raise PermissionError("settings file unavailable")
+
+    monkeypatch.setattr(os, "replace", deny_replace)
+    with pytest.raises(ModelError):
+        store.save(REMOTE, "replacement")
+    assert store.path.read_bytes() == saved and store.load() == DEEPSEEK
+    assert store.vault.data == previous
+
+
+def test_web_and_vision_flags_are_independent_per_provider(store):
+    store.save(REMOTE, KEY, vision_model="vl", approved_endpoint=REMOTE.endpoint, web=False)
+    store.save(replace(LOCAL, provider="lmstudio"), "")
+    assert store.options("custom") == {"credential": True, "vision_model": "vl", "web": False}
+    store.save(REMOTE, "", web=True)
+    assert store.web_enabled() and not store.vision()
+    assert store.options("custom") == {"credential": True, "vision_model": "", "web": True}
+
+
+def _flaky(store, failing):
+    vault = FlakyVault(failing)
+    vault.data = store.vault.data.copy()
+    return vault
+
+
+class FlakyVault(FakeVault):
+    """Fails deletes of the listed targets, as Windows Credential Manager can when a target is busy."""
+
+    def __init__(self, failing=()):
+        super().__init__()
+        self.failing = set(failing)
+
+    def delete(self, target):
+        if target in self.failing:
+            raise ModelError("config")
+        super().delete(target)
+
+
+@pytest.mark.parametrize("bad", [
+    {"endpoint": "https://stale.invalid/v1", "model": "old"},
+    {"endpoint": REMOTE.endpoint, "extra": "bad"},
+])
+def test_inactive_invalid_consent_is_not_restored(store, bad):
+    store.save(REMOTE, KEY)
+    store.path.write_text(json.dumps(json.loads(store.path.read_text()) | {"vision": bad}))
+    assert store.options("custom")["vision_model"] == ""
+    store.save(DEEPSEEK, "other")
+    assert store.options("custom")["vision_model"] == ""
+    assert "vision" not in json.loads(store.path.read_text())["others"]["custom"]
+
+
+def _action(store, path, data, send=None):
+    from advisor.settings import _Handler
+
+    calls = []
+    fake = Mock()
+    fake.path = path
+    fake.server.store = store
+    fake.server.send = send or (lambda *args: calls.append(args))
+    return _Handler._action(fake, data), calls
+
+
+def test_web_fallback_binds_to_the_active_provider_and_never_uses_an_inactive_key(store):
+    store.save(DEEPSEEK, KEY)
+    store.save(REMOTE, "other")
+    saved = store.path.read_bytes()
+    with pytest.raises(ModelError):
+        _action(store, "/test", {"endpoint": DEEPSEEK.endpoint, "model": "deepseek-flash", "key": ""})
+    with pytest.raises(ModelError):
+        _action(store, "/save", {"endpoint": DEEPSEEK.endpoint, "model": "deepseek-flash", "key": ""})
+    assert store.path.read_bytes() == saved and store.load() == REMOTE
+    assert store.key(REMOTE) == "other"
+
+
+def test_web_fallback_test_and_save_use_the_active_same_address_key(store):
+    store.save(REMOTE, KEY)
+    result, calls = _action(store, "/test", {"endpoint": REMOTE.endpoint, "model": "main", "backup": "backup", "key": ""})
+    assert calls == [(REMOTE, KEY, [{"role": "user", "content": "Reply OK."}])] and result == {}
+    _action(store, "/save", {"endpoint": REMOTE.endpoint, "model": "renamed", "backup": "backup", "key": ""})
+    assert store.load() == replace(REMOTE, model="renamed") and store.key(REMOTE) == KEY
+
+
+def test_failed_changed_address_save_keeps_the_old_profile_and_secret(store):
+    store.save(REMOTE, KEY)
+    store.vault = _flaky(store, {settings._target(REMOTE)})
+    saved = store.path.read_bytes()
+    moved = replace(REMOTE, endpoint="https://provider.invalid/API/v2")
+    with pytest.raises(ModelError):
+        store.save(moved, "replacement")
+    assert store.path.read_bytes() == saved and store.load() == REMOTE
+    assert store.key(REMOTE) == KEY and store.vault.data[settings._target(REMOTE)] == KEY
+    assert settings._target(moved) not in store.vault.data
+
+
+def test_clear_failing_at_the_second_target_restores_both_credentials(store):
+    store.save(DEEPSEEK, KEY)
+    store.save(REMOTE, "other")
+    store.vault = _flaky(store, {settings._target(DEEPSEEK)})
+    before = store.vault.data.copy()
+    saved = store.path.read_bytes()
+    with pytest.raises(ModelError):
+        store.clear()
+    assert store.vault.data == before and store.path.read_bytes() == saved
+    assert store.load() == REMOTE and store.key(REMOTE) == "other"
+    assert store.saved("deepseek") == DEEPSEEK
+
+
+def test_local_only_store_removes_and_clears_without_any_vault(tmp_path):
+    store = Store(tmp_path / "settings.json")
+    store.save(LOCAL, "")
+    store.remove("custom")
+    store.clear()
+    assert store.load() is None and not (tmp_path / "settings.json").exists()
+
+
+def test_web_settings_reports_a_browser_failure_not_a_model_error(store, monkeypatch):
+    monkeypatch.setattr(settings.webbrowser, "open", lambda url: False)
+    with pytest.raises(ModelError, match="浏览器") as err:
+        configure(store)
+    assert err.value.code == "browser"
+
+
+def test_browser_page_clear_wording_matches_the_all_provider_action():
+    page = settings.Path(settings.__file__).with_name("setup.html").read_text(encoding="utf-8")
+    assert "清除全部厂商的模型设置和密钥" in page and "清除本机保存的模型设置和密钥吗" not in page

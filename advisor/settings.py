@@ -10,13 +10,14 @@ import secrets
 import threading
 import webbrowser
 from ctypes import wintypes as wt
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 from .observation import crop_fits
+from .providers import PRESETS, provider_for
 from .references import catalog
 from .transport import ModelError, Profile, chat, check_key, loopback, normalize
 
@@ -97,12 +98,16 @@ class _WindowsVault:
 
 def _target(profile):
     # WinCred target names are case-insensitive, but the endpoint's path isn't.
-    return "HOI4StaffOfficer:" + hashlib.sha256(profile.endpoint.encode()).hexdigest()
+    # The canonical owner of an address keeps the legacy target, so upgrades copy nothing.
+    identity = profile.endpoint
+    if profile.provider != provider_for(profile.endpoint):
+        identity = profile.provider + "\0" + profile.endpoint
+    return "HOI4StaffOfficer:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
-def _resolve(store, profile, key):
+def _resolve(store, profile, key, *, remembered=False):
     check_key(key)
-    key = key or store.key(profile)
+    key = key or (store._credential(profile) if remembered else store.key(profile))
     if not key and not loopback(urlsplit(profile.endpoint).hostname):
         raise ModelError("auth")
     return key
@@ -145,6 +150,9 @@ def read_percent(store, png, valid, send=chat):
 
 
 class Store:
+    # One lock for every instance: a reader never sees a credential whose settings commit is pending.
+    _LOCK = threading.RLock()
+
     def __init__(self, path=None, vault=None):
         if path is None:
             local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
@@ -157,91 +165,180 @@ class Store:
             self.vault = _WindowsVault()
         return self.vault
 
-    def _read(self):
+    def _text(self):
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            profile = Profile(data["endpoint"], data["model"], data.get("backup", ""))
-            return normalize(profile), data.get("credential") is True
-        except (FileNotFoundError, ValueError, KeyError, TypeError, ModelError, RecursionError):
-            return None, False
-        except OSError:
+            return self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeError):
             raise ModelError("config") from None
 
-    def _raw(self):
+    def _entry(self, data):
+        """(profile, credential, web, vision) from one saved record, or None. Only an absent provider is inferred."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return {}
-        return data if isinstance(data, dict) else {}
+            base = normalize(Profile(data["endpoint"], data["model"], data.get("backup", "")))
+            profile = normalize(replace(base, provider=data.get("provider", provider_for(base.endpoint))))
+        except (KeyError, TypeError, ModelError, RecursionError):
+            return None
+        vision = None
+        option = data.get("vision")
+        if isinstance(option, dict):
+            try:
+                vision = _approval(profile, option["model"], option["endpoint"])
+            except (KeyError, TypeError, ModelError):
+                pass
+        return profile, data.get("credential") is True, data.get("web") is True, vision
+
+    def _state(self):
+        """(active, others): active is an entry or None; others maps provider id to its public entry."""
+        text = self._text()
+        try:
+            data = json.loads(text or "{}")
+        except (ValueError, RecursionError):
+            return None, {}
+        if not isinstance(data, dict):
+            return None, {}
+        active = self._entry(data) if "endpoint" in data else None
+        others = {}
+        found = data.get("others")
+        for name, record in (found.items() if isinstance(found, dict) else ()):
+            entry = self._entry(record) if isinstance(record, dict) else None
+            if name in PRESETS and entry and entry[0].provider == name:
+                others[name] = entry
+        return active, others
+
+    def _record(self, entry):
+        profile, credential, web, vision = entry
+        return asdict(profile) | {"credential": credential, "web": web} | ({"vision": vision} if vision else {})
+
+    def _commit(self, active, others):
+        """Atomically replace the settings file. Credentials are never written here."""
+        data = self._record(active) if active else {}
+        if others:
+            data["others"] = {name: self._record(entry) for name, entry in others.items()}
+        if not data:
+            self.path.unlink(missing_ok=True)
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # A running advisor must never see a half-written settings file.
+        with NamedTemporaryFile("w", dir=self.path.parent, encoding="utf-8", delete_on_close=False) as temp:
+            json.dump(data, temp, ensure_ascii=False)
+            temp.close()
+            os.replace(temp.name, self.path)
+
+    def _transact(self, operations, commit):
+        """Vault writes and deletes first, then the settings commit. Any failure restores every touched target."""
+        vault = self._vault() if operations else None
+        undo = []
+        try:
+            with self._LOCK:
+                for target, value in operations:
+                    undo.append((target, vault.read(target)))
+                    if value is None:
+                        vault.delete(target)
+                    else:
+                        vault.write(target, value)
+                commit()
+        except (OSError, ModelError):
+            for target, original in reversed(undo):
+                try:
+                    vault.write(target, original) if original else vault.delete(target)
+                except (OSError, ModelError):
+                    pass
+            raise ModelError("config") from None
 
     def load(self) -> Profile | None:
-        return self._read()[0]
+        active = self._state()[0]
+        return active[0] if active else None
+
+    def saved(self, provider) -> Profile | None:
+        active, others = self._state()
+        entry = active if active and active[0].provider == provider else others.get(provider)
+        return entry[0] if entry else None
+
+    def options(self, provider) -> dict:
+        active, others = self._state()
+        entry = active if active and active[0].provider == provider else others.get(provider)
+        if entry is None:
+            return {"credential": False, "vision_model": "", "web": False}
+        return {"credential": entry[1], "vision_model": entry[3]["model"] if entry[3] else "", "web": entry[2]}
 
     def vision(self) -> Profile | None:
-        current = self._read()[0]
-        option = self._raw().get("vision")
-        if current is None or not isinstance(option, dict):
+        active = self._state()[0]
+        if active is None or active[3] is None:
             return None
-        try:
-            model, approved = option["model"], option["endpoint"]
-            if not isinstance(model, str) or normalize(Profile(approved, model)).endpoint != current.endpoint:
-                return None
-            return normalize(Profile(current.endpoint, model))
-        except (KeyError, ModelError):
-            return None
+        return normalize(Profile(active[0].endpoint, active[3]["model"], "", active[0].provider))
 
     def web_enabled(self) -> bool:
-        return self._raw().get("web") is True and self._read()[0] is not None
+        active = self._state()[0]
+        return active is not None and active[2]
 
     def key(self, profile: Profile) -> str:
-        current, has_key = self._read()
-        if not has_key or current.endpoint != normalize(profile).endpoint:
+        """The public lookup is active-only: an inactive provider's secret is never returned."""
+        active = self._state()[0]
+        target = normalize(profile)
+        if active is None or not active[1] or (active[0].endpoint, active[0].provider) != (
+                target.endpoint, target.provider):
             return ""
-        key = self._vault().read(_target(current)) or ""
+        with self._LOCK:
+            key = self._vault().read(_target(active[0])) or ""
         check_key(key)
         return key
 
+    def _credential(self, profile: Profile) -> str:
+        """Private lookup for saving, testing and activation: the same provider at the exact same address."""
+        target = normalize(profile)
+        active, others = self._state()
+        for entry in [active] + list(others.values()):
+            if entry and entry[1] and entry[0].endpoint == target.endpoint and entry[0].provider == target.provider:
+                with self._LOCK:
+                    key = self._vault().read(_target(entry[0])) or ""
+                check_key(key)
+                return key
+        return ""
+
+    def test_connection(self, profile, key, send=chat):
+        # Tests the chosen provider without activating it, and never returns model text.
+        profile = normalize(profile)
+        send(profile, _resolve(self, profile, key, remembered=True), [{"role": "user", "content": "Reply OK."}])
+
     def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False) -> None:
         profile = normalize(profile)
-        resolved = _resolve(self, profile, key)
-        if type(web) is not bool or bool(vision_model) != bool(approved_endpoint):
-            raise ModelError("config")
-        vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
-        old, had_key = self._read()
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            # A running advisor must never see a half-written settings file.
-            with NamedTemporaryFile("w", dir=self.path.parent, encoding="utf-8",
-                                    delete_on_close=False) as temp:
-                record = asdict(profile) | {"credential": bool(resolved), "web": web}
-                json.dump(record | ({"vision": vision} if vision else {}), temp, ensure_ascii=False)
-                temp.close()
-                if key:
-                    vault, target = self._vault(), _target(profile)
-                    previous = vault.read(target)
-                    vault.write(target, key)
-                try:
-                    os.replace(temp.name, self.path)
-                except OSError:
-                    if key:
-                        if previous:
-                            vault.write(target, previous)
-                        else:
-                            vault.delete(target)
-                    raise
-            if had_key and old.endpoint != profile.endpoint:
-                self._vault().delete(_target(old))
-        except OSError:
-            raise ModelError("config") from None
+        with self._LOCK:
+            resolved = _resolve(self, profile, key, remembered=True)
+            if type(web) is not bool or bool(vision_model) != bool(approved_endpoint):
+                raise ModelError("config")
+            vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
+            active, others = self._state()
+            others = dict(others)
+            if active and active[0].provider != profile.provider:
+                others[active[0].provider] = active
+            replaced = active if active and active[0].provider == profile.provider else others.pop(profile.provider, None)
+            operations = []
+            if replaced and replaced[1] and replaced[0].endpoint != profile.endpoint:
+                operations.append((_target(replaced[0]), None))
+            if key:
+                operations.append((_target(profile), key))
+            entry = (profile, bool(resolved), web, vision)
+            self._transact(operations, lambda: self._commit(entry, others))
+
+    def remove(self, provider) -> None:
+        with self._LOCK:
+            active, others = self._state()
+            others = dict(others)
+            removed = active if active and active[0].provider == provider else others.pop(provider, None)
+            if removed is None:
+                return
+            kept = None if removed is active else active
+            operations = [(_target(removed[0]), None)] if removed[1] else []
+            self._transact(operations, lambda: self._commit(kept, others))
 
     def clear(self) -> None:
-        old, had_key = self._read()
-        try:
-            if had_key:
-                self._vault().delete(_target(old))
-            self.path.unlink(missing_ok=True)
-        except OSError:
-            raise ModelError("config") from None
+        with self._LOCK:
+            active, others = self._state()
+            entries = ([active] if active else []) + list(others.values())
+            operations = [(_target(entry[0]), None) for entry in entries if entry[1]]
+            self._transact(operations, lambda: self._commit(None, {}))
 
 
 class _SetupServer(ThreadingHTTPServer):
@@ -325,8 +422,15 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/clear":
             store.clear()
             return {}
-        profile = normalize(Profile(data.get("endpoint"), data.get("model"), data.get("backup", "")))
+        # The page never names a provider. Its own address binds to the active provider, and a blank key only
+        # reuses that active credential, never another provider's secret for a different address.
+        base = normalize(Profile(data.get("endpoint"), data.get("model"), data.get("backup", "")))
+        active = store.load()
+        same = active is not None and active.endpoint == base.endpoint
+        profile = normalize(replace(base, provider=active.provider if same else provider_for(base.endpoint)))
         key = data.get("key", "")
+        if not key and not same and not loopback(urlsplit(profile.endpoint).hostname):
+            raise ModelError("auth")
         if self.path == "/test":
             # Never forward page-supplied messages or return model text to the browser.
             self.server.send(profile, _resolve(store, profile, key),
@@ -356,7 +460,7 @@ def configure(store):
         worker.start()
         try:
             if not webbrowser.open(server.url):
-                raise ModelError("config")
+                raise ModelError("browser")
             server.done.wait(600)
         finally:
             server.done.set()

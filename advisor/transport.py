@@ -10,6 +10,8 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection, Incomple
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
+from .providers import PRESETS
+
 
 TIMEOUT = 20
 MAX_RESPONSE = 1 << 20
@@ -81,6 +83,7 @@ class Profile:
     endpoint: str
     model: str
     backup: str = ""
+    provider: str = "custom"
 
 
 class ModelError(Exception):
@@ -96,6 +99,7 @@ class ModelError(Exception):
         "timeout": "模型响应超时，请重试。",
         "malformed": "模型返回的格式不正确。",
         "config": "请检查接口地址、模型和密钥设置。",
+        "browser": "未能打开浏览器，请改用随军参谋.exe 中的模型设置。",
         "provider": "模型服务异常，请稍后重试。",
     }
 
@@ -115,6 +119,8 @@ def normalize(profile: Profile) -> Profile:
     """Canonicalize once for both the wire destination and the credential scope."""
     if not all(isinstance(v, str) and v.isprintable()
                for v in (profile.endpoint, profile.model, profile.backup)):
+        raise ModelError("config")
+    if not isinstance(profile.provider, str) or profile.provider not in PRESETS:
         raise ModelError("config")
     url, model = profile.endpoint.strip(), profile.model.strip()
     if not model or not re.fullmatch(r"[!-~]+", url) or any(c in url for c in "\\?#"):
@@ -137,7 +143,7 @@ def normalize(profile: Profile) -> Profile:
     path = parts.path.rstrip("/")
     while path.endswith(CHAT_PATH):
         path = path.removesuffix(CHAT_PATH).rstrip("/")
-    return Profile(f"{parts.scheme}://{authority}{path}", model, profile.backup.strip())
+    return Profile(f"{parts.scheme}://{authority}{path}", model, profile.backup.strip(), profile.provider)
 
 
 def check_key(key: str):

@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,24 +31,26 @@ SOURCES = {
     "advisor/capture.py", "advisor/observation.py", "advisor/references.py", "advisor/ocr.ps1",
     "advisor/dialogue.py", "advisor/readiness.py", "advisor/materiel.py",
     "advisor/council.py", "advisor/front.py", "advisor/strategy.py",
+    "advisor/providers.py", "advisor/desktop.py", "advisor/win32.py",
     "advisor/copilot/__init__.py", "advisor/copilot/clausewitz.py", "advisor/copilot/errors.py",
     "probe/pipe_client.py", "probe/modinstall.py", "probe/icons.py", "probe/codec_hoi.py",
 }
-SCRIPTS = {"安装.bat", "卸载.bat", "设置模型.bat", "启动随军参谋.bat", "仅安装模组.bat"}
 DLL = b"MZ" + "HOI4 Staff Officer plugin\0".encode("utf-16-le")
+GUI_BYTES = b"MZ" + "参谋主页\0模型设置\0保存并启用\0".encode("utf-16-le")
 PROBE_DLL = b"MZ" + "HOI4 Staff Officer probe plugin\0".encode("utf-16-le")
 GAME_RUNNING_HINT = "钢铁雄心4 可能正在运行或无法确认进程状态，请先关闭游戏再继续。"
 
 
 def test_release_title_and_disconnected_instructions():
     descriptor = (MOD / "descriptor.mod").read_text(encoding="utf-8").splitlines()
-    assert {f'name="{TITLE}"', 'version="0.4.1"', 'supported_version="1.20.*"'} <= set(descriptor)
+    assert {f'name="{TITLE}"', 'version="0.4.2"', 'supported_version="1.20.*"'} <= set(descriptor)
     assert TITLE in (ROOT / "probe/使用说明.txt").read_text(encoding="utf-8").splitlines()[5]
     for lang in ("english", "simp_chinese"):
         text = (MOD / f"localisation/{lang}/ai_advisor_l_{lang}.yml").read_text(encoding="utf-8")
         assert text.startswith(f"\ufeffl_{lang}:")
-        assert 'AI_ADVISOR_LOG:0 "请先安装插件并运行“启动随军参谋”。"' in text
-        assert "启动随军参谋" in next(line for line in text.splitlines() if "AI_ADVISOR_STATUS:" in line)
+        assert 'AI_ADVISOR_LOG:0 "请先运行“随军参谋.exe”安装插件，再启动参谋。"' in text
+        assert "随军参谋.exe" in next(line for line in text.splitlines() if "AI_ADVISOR_STATUS:" in line)
+        assert not re.search(r"\.bat\b", text)
         assert "Alt+C" in text
 
 
@@ -332,6 +335,7 @@ def distribution(tmp_path, monkeypatch):
         path.write_bytes(b"excluded")
     dll = tmp_path / mi.PLUGIN_DLL
     dll.write_bytes(DLL)
+    (tmp_path / "staff_officer.exe").write_bytes(GUI_BYTES)
     embed = tmp_path / pp.EMBED_NAME
     with zipfile.ZipFile(embed, "w") as runtime:
         for name in ("python.exe", "pythonw.exe", "python312.dll", "python312.zip", "LICENSE.txt"):
@@ -343,17 +347,20 @@ def distribution(tmp_path, monkeypatch):
     return package, tmp_path / "distribution.zip", dll, embed
 
 
-def test_distribution_exact_allowlist_runtime_and_batch_commands(distribution, tmp_path):
+def test_distribution_exact_allowlist_runtime_and_gui_executable(distribution, tmp_path):
     package, out, dll, embed = distribution
-    assert package.DEFAULT_OUT == ROOT / "dist/hoi4-staff-officer-0.4.1.zip"
+    assert package.DEFAULT_OUT == ROOT / "dist/hoi4-staff-officer-0.4.2.zip"
     assert {"advisor/capture.py", "advisor/observation.py", "advisor/references.py", "advisor/ocr.ps1"} <= SOURCES
     assert package.build(out, dll, embed) == out
     assert package.check(out) == []
     with zipfile.ZipFile(out) as z, zipfile.ZipFile(embed) as runtime:
-        expected = SOURCES | SCRIPTS | {"payload/xinput1_3.dll"}
+        expected = SOURCES | {"随军参谋.exe", "payload/xinput1_3.dll"}
         expected |= {"payload/mod/ai_advisor/" + name for name in MOD_FILES}
         expected |= {"python/" + name for name in runtime.namelist()}
         assert sorted(z.namelist()) == sorted(expected)
+        assert [n for n in z.namelist() if "/" not in n and n.endswith(".exe")] == ["随军参谋.exe"]
+        assert not any(n.lower().endswith(".bat") for n in z.namelist())
+        assert z.read("随军参谋.exe") == dll.with_name("staff_officer.exe").read_bytes()
         for name in expected:
             data = z.read(name)
             assert str(tmp_path).encode() not in data and str(Path.home()).encode() not in data
@@ -361,27 +368,32 @@ def test_distribution_exact_allowlist_runtime_and_batch_commands(distribution, t
                 assert data == runtime.read(name.removeprefix("python/"))
         pth = z.read("python/python312._pth").decode().splitlines()
         assert pth == ["python312.zip", ".", "..", "..\\probe", "", "#import site"]
-        scripts = {}
-        for name in SCRIPTS:
-            data = z.read(name)
-            assert data.count(b"\n") == data.count(b"\r\n") > 3
-            scripts[name] = data.decode("utf-8").splitlines()
-            assert scripts[name][:3] == ["@echo off", "chcp 65001 >nul", 'cd /d "%~dp0"']
-        python = r'"%~dp0python\python.exe"'
-        install = python + r' "%~dp0probe\modinstall.py" '
-        settings = python + " -m advisor --settings"
-        assert scripts["安装.bat"][3] == install + "install"
-        assert "if " in scripts["安装.bat"][4].lower() and "errorlevel" in scripts["安装.bat"][4].lower()
-        assert scripts["安装.bat"][5] == settings
-        assert scripts["设置模型.bat"][3] == settings
-        assert scripts["启动随军参谋.bat"][3] == python + " -m advisor"
-        assert scripts["卸载.bat"][3] == install + "uninstall"
-        assert scripts["仅安装模组.bat"][3] == install + "mod-only"
     with zipfile.ZipFile(out, "a") as z:
         z.writestr("python/private.txt", "secret")
         z.writestr("probe/probe.py", "unwanted")
     problems = "\n".join(package.check(out))
     assert "private.txt" in problems and "probe.py" in problems
+
+
+FORMAL_TEXT = [
+    ROOT / "README.md", ROOT / "probe/modinstall.py", ROOT / "advisor/runtime.py", ROOT / "advisor/__main__.py",
+    ROOT / "advisor/setup.html", ROOT / "advisor/desktop.py", ROOT / "advisor/win32.py",
+    ROOT / "plugin/launcher.cpp", ROOT / "plugin/launcher.rc", *sorted(MOD.rglob("*.yml")),
+]
+
+
+def test_formal_release_text_names_no_batch_file_and_uses_the_exe():
+    for path in FORMAL_TEXT:
+        assert not re.search(r"\.bat\b", path.read_text(encoding="utf-8")), path
+    launcher = (ROOT / "plugin/launcher.cpp").read_text(encoding="utf-8")
+    assert "随军参谋异常退出。请完整解压后重试，或运行 python\\\\python.exe -m advisor --check。" in launcher
+    assert "删除此配置" in (ROOT / "plugin/launcher.rc").read_text(encoding="utf-8")
+    assert "删除此模型" not in (ROOT / "plugin/launcher.rc").read_text(encoding="utf-8")
+
+
+def test_permission_hint_keeps_the_admin_advice_without_a_batch_file():
+    assert not re.search(r"\.bat\b", mi.PERMISSION_HINT) and "随军参谋.exe" in mi.PERMISSION_HINT
+    assert "管理员" in mi.PERMISSION_HINT
 
 
 def test_package_failures_do_not_replace_any_archive(distribution):
@@ -427,4 +439,72 @@ def test_check_fails_without_the_ocr_script(monkeypatch, tmp_path, capsys):
 
 def test_check_reports_the_release_version(capsys):
     assert entry.check() == 0
-    assert "0.4.1 OK" in capsys.readouterr().out
+    assert "0.4.2 OK" in capsys.readouterr().out
+
+
+def test_dashboard_install_update_and_uninstall(machine):
+    from advisor.desktop import inspect_install, manage
+    base, game, mods = machine
+    user = mods.parent
+    assert inspect_install(base, user, game).action == "install"
+    manage("install", base, user, game)
+    assert inspect_install(base, user, game).action == "start"
+    (game / mi.PLUGIN_DLL).write_bytes(DLL + b"old")
+    assert inspect_install(base, user, game).action == "update"
+    manage("uninstall", base, user, game)
+    assert inspect_install(base, user, game).action == "install"
+
+
+def test_dashboard_reports_foreign_files_and_a_missing_game_without_changes(machine, tmp_path):
+    from advisor.desktop import inspect_install
+    base, game, mods = machine
+    user = mods.parent
+    (game / mi.PLUGIN_DLL).write_bytes(b"not ours")
+    before = files(tmp_path)
+    assert inspect_install(base, user, game).action == "blocked"
+    assert files(tmp_path) == before
+    assert inspect_install(base, user, None).action == "choose"
+
+
+def test_mod_only_dashboard_action_installs_the_mod_without_a_game(machine):
+    from advisor.desktop import manage
+    base, game, mods = machine
+    result = manage("mod-only", base, mods.parent, None)
+    assert result.code == 0 and (mods / "ai_advisor").is_dir()
+    assert not (game / mi.PLUGIN_DLL).exists()
+
+
+def test_unknown_action_is_refused_before_anything_is_written(machine):
+    base, game, mods = machine
+    result = mi.perform("delete-everything", base, mods.parent, game)
+    assert result.code == 2 and not mods.exists()
+
+
+def test_build_rejects_a_gui_without_utf16_chinese_labels_and_keeps_the_previous_release(distribution, tmp_path):
+    package, out, dll, embed = distribution
+    package.build(out, dll, embed)
+    previous = out.read_bytes()
+    (tmp_path / "staff_officer.exe").write_bytes(b"MZ" + "参谋主页 模型设置 保存并启用".encode("utf-8"))
+    with pytest.raises(ValueError, match="missing Chinese dialog resources"):
+        package.build(out, dll, embed)
+    assert out.read_bytes() == previous
+
+
+def test_check_detects_stale_modified_or_mislabelled_native_and_source_files(distribution, tmp_path):
+    package, out, dll, embed = distribution
+    package.build(out, dll, embed)
+    assert package.check(out, dll=dll) == []
+    gui = tmp_path / "staff_officer.exe"
+    saved = gui.read_bytes()
+    gui.write_bytes(saved + b"\0changed")
+    assert "incorrect content 随军参谋.exe" in package.check(out, dll=dll)
+    gui.write_bytes(saved)
+    dll.write_bytes(DLL + b"changed")
+    assert "incorrect content payload/xinput1_3.dll" in package.check(out, dll=dll)
+    dll.write_bytes(DLL)
+    readme = package.ROOT / "README.md"
+    original = readme.read_bytes()
+    readme.write_bytes(original + b"\nstale edit")
+    assert "incorrect content README.md" in package.check(out)
+    readme.write_bytes(original)
+    assert package.check(out, dll=dll) == []

@@ -1156,7 +1156,7 @@ def test_help_is_portable_and_exits_zero():
 def test_check_imports_runtime_and_settings_without_game():
     result = run_module("--check")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "随军参谋 0.4.1 OK" in result.stdout
+    assert "随军参谋 0.4.2 OK" in result.stdout
 
 
 def test_check_fails_when_setup_page_is_missing(monkeypatch, capsys, tmp_path):
@@ -1164,11 +1164,11 @@ def test_check_fails_when_setup_page_is_missing(monkeypatch, capsys, tmp_path):
     assert entry.main(["--check"]) == 1
 
 
-def test_settings_failure_is_sanitized(monkeypatch, capsys):
+def test_web_settings_failure_is_sanitized(monkeypatch, capsys):
     from advisor import settings
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(settings, "configure", lambda store: (_ for _ in ()).throw(ModelError("config")))
-    assert entry.main(["--settings"]) == 1
+    assert entry.main(["--web-settings"]) == 1
     out = capsys.readouterr().out
     assert "请检查接口地址" in out
     assert "Traceback" not in out
@@ -3055,3 +3055,43 @@ def test_split_private_event_text_never_reaches_a_request(tmp_path, raw):
     ctx, _ = popup_ctx(tmp_path, "unused", frame=FakeFrame(popup_rows(items)), profile=True)
     ask(ctx, "该怎么选")
     assert not ctx.sent
+
+
+def test_run_stops_on_the_first_waiting_hint_and_closes_the_session(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    closed = []
+
+    class FakePipe:
+        def call(self, command, *args):
+            raise pipe_client.ProbeError("no game")
+
+    class SpySession(runtime.Session):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    monkeypatch.setattr(runtime.pipe_client, "Client", lambda transport: FakePipe())
+    monkeypatch.setattr(runtime, "Session", SpySession)
+    stop, hints = threading.Event(), []
+
+    def report(text):
+        hints.append(text)
+        stop.set()
+
+    assert runtime.run(stop=stop, report=report) == 0
+    assert hints == ["等待游戏启动……"] and closed == [True]
+
+
+def test_desktop_entries_open_the_native_window_and_never_a_browser(monkeypatch):
+    import webbrowser
+    from advisor import desktop
+
+    calls = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(desktop, "open_window", lambda *, settings: calls.append(settings) or 0)
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: pytest.fail("browser opened"))
+    assert entry.main(["--desktop"]) == 0
+    assert entry.main(["--settings"]) == 0
+    assert calls == [False, True]

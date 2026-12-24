@@ -38,3 +38,9 @@ add_executable(host ${CMAKE_CURRENT_SOURCE_DIR}/../tests/native/host.cpp)
 target_link_libraries(host PRIVATE advisor_core xinput1_3 d3d11 dxgi user32 kernel32)
 target_link_options(host PRIVATE -static)
 set_target_properties(host PROPERTIES OUTPUT_NAME "host")
+
+# LLVM windres does not use the pragma in an UTF-8 dialog script as its input encoding.
+set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} --codepage=65001")
+add_executable(staff_officer WIN32 launcher.cpp launcher.rc)
+target_link_options(staff_officer PRIVATE -static -municode)
+target_link_libraries(staff_officer PRIVATE user32)

@@ -1,0 +1,100 @@
+// Dashboard resource. advisor/win32.py loads dialog 101 from 随军参谋.exe (or the source build) as a data file.
+#include <windows.h>
+
+#pragma code_page(65001)
+
+#define IDD_DASHBOARD 101
+#define IDC_HEADER 1000
+#define IDC_BRASS 1001
+#define IDC_HOME_INSTALL 1010
+#define IDC_HOME_CONN 1011
+#define IDC_HOME_MODEL 1012
+#define IDC_HOME_DIR 1013
+#define IDC_PRIMARY 1014
+#define IDC_CHOOSE 1015
+#define IDC_UNINSTALL 1016
+#define IDC_MODONLY 1017
+#define IDC_REINSTALL 1018
+#define IDC_MANAGE 1019
+#define IDC_HOME_HELP 1022
+#define IDC_ACTIVE 1023
+#define IDC_NAV_HOME 1020
+#define IDC_NAV_MODELS 1021
+#define IDC_STATUS 1030
+#define IDC_M_PROVIDER 1100
+#define IDC_M_MODEL 1101
+#define IDC_M_KEY 1102
+#define IDC_M_ADDR 1103
+#define IDC_M_HINT 1104
+#define IDC_M_ADV 1105
+#define IDC_M_ENDPOINT 1106
+#define IDC_M_VISION 1107
+#define IDC_M_WEB 1108
+#define IDC_M_TEST 1109
+#define IDC_M_SAVE 1110
+#define IDC_M_DELETE 1111
+#define IDC_M_CLEAR 1112
+#define IDC_M_STATUS 1113
+#define IDC_M_BACKUP 1114
+#define IDC_M_VISION_MODEL 1115
+#define IDC_M_CREDENTIAL 1116
+#define IDC_M_PRIVACY 1117
+#define IDC_LABEL_PROVIDER 1040
+#define IDC_LABEL_MODEL 1041
+#define IDC_LABEL_KEY 1042
+#define IDC_LABEL_ADDR 1043
+#define IDC_LABEL_ENDPOINT 1044
+#define IDC_LABEL_BACKUP 1045
+#define IDC_LABEL_VISION 1046
+
+IDD_DASHBOARD DIALOGEX 0, 0, 360, 266
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "随军参谋"
+FONT 10, "Microsoft YaHei UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "   随军参谋    /    STAFF OFFICER", IDC_HEADER, 0, 0, 360, 26, SS_LEFT | SS_CENTERIMAGE
+    LTEXT           "", IDC_BRASS, 0, 26, 360, 2, SS_LEFT
+
+    PUSHBUTTON      "参谋主页", IDC_NAV_HOME, 16, 34, 82, 15, WS_TABSTOP
+    PUSHBUTTON      "模型设置", IDC_NAV_MODELS, 104, 34, 82, 15, WS_TABSTOP
+    LTEXT           "", IDC_ACTIVE, 192, 36, 152, 12, SS_RIGHT | SS_ENDELLIPSIS
+
+    LTEXT           "安装：检测中……", IDC_HOME_INSTALL, 16, 61, 328, 15, SS_LEFT
+    LTEXT           "连接：未运行", IDC_HOME_CONN, 16, 79, 328, 15, SS_LEFT
+    LTEXT           "当前模型：离线 · 仅本机规则", IDC_HOME_MODEL, 16, 97, 328, 15, SS_LEFT
+    LTEXT           "游戏目录：未确认", IDC_HOME_DIR, 16, 115, 328, 15, SS_LEFT | SS_ENDELLIPSIS
+    PUSHBUTTON      "检测中……", IDC_PRIMARY, 16, 137, 210, 23, WS_TABSTOP
+    CONTROL         "安装管理", IDC_MANAGE, "Button", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP, 234, 137, 110, 23
+    PUSHBUTTON      "选择游戏目录", IDC_CHOOSE, 16, 167, 76, 16, WS_TABSTOP
+    PUSHBUTTON      "仅安装模组", IDC_MODONLY, 100, 167, 76, 16, WS_TABSTOP
+    PUSHBUTTON      "重新安装", IDC_REINSTALL, 184, 167, 76, 16, WS_TABSTOP
+    PUSHBUTTON      "卸载参谋", IDC_UNINSTALL, 268, 167, 76, 16, WS_TABSTOP
+    LTEXT           "在 Paradox 启动器里启用“随军参谋”，再手动启动游戏。\r\n进入非铁人对局后按 Alt+C 提问。参谋窗口可以最小化。", IDC_HOME_HELP, 16, 190, 328, 28, SS_LEFT
+    LTEXT           "", IDC_STATUS, 16, 223, 328, 35, SS_LEFT
+
+    LTEXT           "模型厂商", IDC_LABEL_PROVIDER, 16, 57, 60, 11, SS_LEFT
+    COMBOBOX        IDC_M_PROVIDER, 80, 55, 264, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "模型 ID", IDC_LABEL_MODEL, 16, 74, 60, 11, SS_LEFT
+    COMBOBOX        IDC_M_MODEL, 80, 72, 264, 80, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "API 密钥", IDC_LABEL_KEY, 16, 91, 60, 11, SS_LEFT
+    EDITTEXT        IDC_M_KEY, 80, 89, 264, 14, ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_M_CREDENTIAL, 80, 105, 264, 10, SS_LEFT
+    LTEXT           "发送地址", IDC_LABEL_ADDR, 16, 118, 60, 14, SS_LEFT
+    LTEXT           "", IDC_M_ADDR, 80, 118, 264, 14, SS_LEFT | SS_ENDELLIPSIS
+    LTEXT           "服务地址", IDC_LABEL_ENDPOINT, 16, 118, 60, 14, SS_LEFT
+    EDITTEXT        IDC_M_ENDPOINT, 80, 118, 264, 14, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_M_HINT, 16, 135, 328, 21, SS_LEFT
+    PUSHBUTTON      "保存并启用", IDC_M_SAVE, 16, 159, 104, 18, WS_TABSTOP
+    PUSHBUTTON      "测试连接", IDC_M_TEST, 126, 159, 82, 18, WS_TABSTOP
+    CONTROL         "高级选项", IDC_M_ADV, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 222, 163, 104, 12
+    LTEXT           "", IDC_M_STATUS, 16, 180, 328, 14, SS_LEFT
+    LTEXT           "备用模型", IDC_LABEL_BACKUP, 16, 199, 43, 11, SS_LEFT
+    EDITTEXT        IDC_M_BACKUP, 60, 197, 115, 14, ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "图片模型", IDC_LABEL_VISION, 182, 199, 43, 11, SS_LEFT
+    EDITTEXT        IDC_M_VISION_MODEL, 226, 197, 118, 14, ES_AUTOHSCROLL | WS_TABSTOP
+    CONTROL         "允许按需发送局部游戏画面（数字截图，可能计费）", IDC_M_VISION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 215, 328, 11
+    CONTROL         "允许公开数据搜索（固定 Wiki 与攻略页面）", IDC_M_WEB, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 227, 328, 11
+    PUSHBUTTON      "删除此配置", IDC_M_DELETE, 16, 244, 78, 15, WS_TABSTOP
+    PUSHBUTTON      "清除全部", IDC_M_CLEAR, 100, 244, 78, 15, WS_TABSTOP
+    LTEXT           "仅在点击“保存并启用”后切换。密钥保存在 Windows 凭据管理器中。\r\n普通问答会发送问题、近期对话和本国摘要。图片与联网查询在高级选项中单独授权。", IDC_M_PRIVACY, 16, 203, 328, 50, SS_LEFT
+END

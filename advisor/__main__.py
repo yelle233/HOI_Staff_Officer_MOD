@@ -2,11 +2,13 @@ import importlib
 import sys
 from pathlib import Path
 
-HELP = """随军参谋 0.4.1（实验版）
+HELP = """随军参谋 0.4.2（实验版）
 
 用法：
   python -m advisor            启动，等待游戏并回答问题（仅 Windows）
-  python -m advisor --settings 打开模型设置页面（仅 Windows）
+  python -m advisor --desktop  打开原生仪表盘（仅 Windows）
+  python -m advisor --settings 直接打开原生模型设置页（仅 Windows）
+  python -m advisor --web-settings 旧浏览器设置页，仅用于排错（仅 Windows）
   python -m advisor --check    检查程序能否运行，不需要游戏
   python -m advisor --country-shape 只在本机输出本国数据结构（仅 Windows，不含数值与名称）
   python -m advisor --help     显示本说明
@@ -25,7 +27,8 @@ def _probe_on_path():
 
 def check():
     _probe_on_path()
-    for name in ("advisor.runtime", "advisor.settings", "codec_hoi", "icons", "pipe_client"):
+    for name in ("advisor.runtime", "advisor.settings", "advisor.desktop", "advisor.providers", "advisor.win32",
+                 "codec_hoi", "icons", "pipe_client"):
         importlib.import_module(name)
     from advisor.facts import snapshot
     if not SETUP_PAGE.is_file():
@@ -37,7 +40,7 @@ def check():
     if snapshot("GER", "fuel_status={fuel=10 max_fuel=100}").get("fuel_pct") != 10:
         print("检查失败：快照结果不正确")
         return 1
-    print("随军参谋 0.4.1 OK")
+    print("随军参谋 0.4.2 OK")
     return 0
 
 
@@ -96,7 +99,10 @@ def main(argv=None):
     if "--country-shape" in argv:
         import pipe_client
         return show_country_shape(pipe_client.Client(pipe_client.PipeTransport()))
-    if "--settings" in argv:
+    if "--desktop" in argv or "--settings" in argv:
+        from advisor import desktop
+        return desktop.open_window(settings="--settings" in argv)
+    if "--web-settings" in argv:
         from advisor import settings
         from advisor.transport import ModelError
         try:

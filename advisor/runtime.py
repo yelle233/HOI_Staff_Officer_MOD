@@ -654,7 +654,7 @@ class Session:
         self.connected = False
         self.hint = ""
         if status.get("plugin") != PLUGIN_VERSION:
-            self.hint = "插件版本是 %s，需要 %s。请重新运行“安装.bat”。" % (status.get("plugin"), PLUGIN_VERSION)
+            self.hint = "插件版本是 %s，需要 %s。请打开随军参谋.exe 重新安装插件。" % (status.get("plugin"), PLUGIN_VERSION)
             return False
         if status.get("supported") is False:
             self.hint = "游戏版本不受支持，已停用读取和输入。请使用 1.20.2.1.0f3f 或等待适配。"
@@ -1632,7 +1632,7 @@ class Session:
         self._write(KEY_STATUS, STATUS_READY)
 
 
-def run():
+def run(*, stop=None, report=print):
     store = Store()
     coach = Coach(store, send=chat)
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
@@ -1642,14 +1642,23 @@ def run():
     failures = 0
     last_hint = None
 
+    def active():
+        return stop is None or not stop.is_set()
+
+    def wait(seconds):
+        if stop is None:
+            time.sleep(seconds)
+        else:
+            stop.wait(seconds)
+
     def say(hint):
         nonlocal last_hint
         if hint != last_hint:
-            print(hint)
+            report(hint)
             last_hint = hint
 
     try:
-        while True:
+        while active():
             status = _status_dict(_call_status(client))
             if status is None:
                 if seen_game:
@@ -1661,26 +1670,26 @@ def run():
                     say("与游戏断开，等待重新连接……")
                 else:
                     say("等待游戏启动……")
-                time.sleep(RETRY_SECONDS)
+                wait(RETRY_SECONDS)
                 continue
             seen_game = True
             failures = 0
             try:
                 if not session.connect(status):
                     say(session.hint)
-                    time.sleep(RETRY_SECONDS)
+                    wait(RETRY_SECONDS)
                     continue
                 say("已连接游戏，可以在面板里提问。")
                 session.warmup()
-                while True:
+                while active():
                     session.step()
-                    time.sleep(STEP_SECONDS)
+                    wait(STEP_SECONDS)
             except Disconnected:
                 session.connected = False
                 session.close_capture()
                 failures = 0
     except KeyboardInterrupt:
-        print("已退出。")
+        report("已退出。")
     finally:
         session.close()
     return 0

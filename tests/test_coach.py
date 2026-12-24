@@ -632,3 +632,11 @@ def test_grounding_readable_chinese_keeps_supported_or_qualitative_advice(text):
 def test_wrap_keeps_game_quantity_with_unit(unit):
     rows = answer.compact([("army", "甲" * 21 + "12" + unit)])
     assert [text for _, text in rows] == ["甲" * 21, "12" + unit]
+
+
+def test_same_address_cross_provider_switch_resets_history():
+    coach, send, store = session(OK, OK)
+    coach.ask("问题一", FACTS, [])
+    store.load.return_value = replace(PROFILE, provider="openai")
+    coach.ask("问题二", FACTS, [])
+    assert send.call_args.args[2] == messages("问题二", brief("问题二", FACTS), [])
