@@ -148,6 +148,12 @@ std::string Dispatch(const std::string& request) {
         if (!text::TakeSubmit(f[1], &utf8)) return Err("empty");
         return Ok(utf8);
     }
+    if (cmd == "event.get") {
+        if (!text::Ready()) return Err("text module unavailable");
+        std::string json;
+        if (!text::ActiveEvent(&json)) return Ok("");
+        return Ok(json);
+    }
     if (cmd == "player") {
         if (!data::Ready()) return Err("data module unavailable");
         std::string tag, err;

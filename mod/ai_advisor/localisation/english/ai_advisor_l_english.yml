@@ -7,6 +7,8 @@
  AI_ADVISOR_STATUS_VIEW:0 "[GetAiAdvisorStatus]"
  AI_ADVISOR_ALERT:0 ""
  AI_ADVISOR_ALERT_VIEW:0 "[GetAiAdvisorAlert]"
+ AI_ADVISOR_ALERT_TIP:0 "打开或关闭随军参谋面板（快捷键 Alt+C）"
+ AI_ADVISOR_ALERT_TIP_VIEW:0 "[GetAiAdvisorAlertTip]"
  AI_ADVISOR_CLOSE:0 "关闭"
  AI_ADVISOR_TOGGLE_TIP:0 "打开或关闭随军参谋面板（快捷键 Alt+C）"
  AI_ADVISOR_ENCODING:0 "补给测试"

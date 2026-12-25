@@ -13,7 +13,7 @@ guiTypes = {
 			buttonText = ""
 			buttonFont = "hoi_16mbs"
 			shortcut = "ALT+C"
-			pdx_tooltip = "AI_ADVISOR_TOGGLE_TIP"
+			pdx_tooltip = "AI_ADVISOR_ALERT_TIP_VIEW"
 		}
 
 		instantTextBoxType = {

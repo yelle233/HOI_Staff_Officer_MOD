@@ -21,12 +21,13 @@ from .council import _LAWS
 from .diagnostics import Performance, calibration
 from .dialogue import LOCAL_COMMAND, Desk
 from .events import EventIndex, event_question
-from .facts import TAG, direct_experience, read_country
+from .facts import TAG, direct_experience, game_date, read_country
 from .focus import FocusIndex
 from .guide import Alerts, diagnose
 from .materiel import (CATEGORIES, FORMATIONS, RESOURCES as _MAT_RESOURCES, SUPPORT, active_efficiency, divisions,
                        line_variant, national, variant_types, variants)
 from .observation import Observation, battle_lines, battle_topic, observe
+from .playbook import CampaignCoach, audit_leaks, coach_nudges, select_playbook
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
 from .transport import chat, loopback, normalize, warmup_tls
@@ -34,6 +35,7 @@ from .transport import chat, loopback, normalize, warmup_tls
 PLUGIN_VERSION = "0.2.0"
 ALERT_INTERVAL = 10
 ALERT_ACTIVE_INTERVAL = 5
+ALERT_ROTATE_INTERVAL = 5.0
 LOG_INTERVAL = 1
 RETRY_SECONDS = 2
 STEP_SECONDS = 0.03
@@ -49,7 +51,9 @@ KEY_LOG = "AI_ADVISOR_LOG"
 KEY_STATUS = "AI_ADVISOR_STATUS"
 KEY_TITLE = "AI_ADVISOR_TITLE"
 KEY_ALERT = "AI_ADVISOR_ALERT"
+KEY_ALERT_TIP = "AI_ADVISOR_ALERT_TIP"
 TITLE = "随军参谋"
+DEFAULT_TOGGLE_TIP = "打开或关闭随军参谋面板（快捷键 Alt+C）"
 RESTRICTED = "联机请先征得房主同意；本版本只读取你自己的国家数据。"
 OFFLINE_HINT = "未设置模型，目前只显示本地判断。"
 SETTINGS_HINT = "设置文件无法读取，请检查设置后重试。"
@@ -275,6 +279,7 @@ def _fmt_factories(active, req, unit):
 
 
 _LABEL_PREFIX = re.compile(r"^(依据|现状|建议|操作|阶段)[:：](.*)$", re.S)
+_LEAK_PREFIX = re.compile(r"^顺手提醒[:：]\s*(.*)$", re.S)
 _TOPIC_ICONS = (
     (re.compile(r"燃料|燃油"), "fuel"), (re.compile(r"人力|兵员"), "manpower"), (re.compile(r"补给"), "supply"),
     (re.compile(r"铁路"), "railway"), (re.compile(r"稳定度"), "stability"),
@@ -283,7 +288,10 @@ _TOPIC_ICONS = (
     (re.compile(r"国策"), "focus"), (re.compile(r"(?<!海)军工|军用工厂"), "mil_factory"),
     (re.compile(r"民工|民用工厂"), "civ_factory"), (re.compile(r"科研|科技"), "research"),
 )
-_DETAILED = re.compile(r"路线|攻略|全面|全局|体检|详细|展开|清单|所有|都有哪些|阶段计划|装备趋势|数据核对|性能|出处|继续")
+_DETAILED = re.compile(
+    r"路线|攻略|全面|全局|体检|详细|展开|清单|所有|都有哪些|阶段计划|装备趋势|数据核对|性能|出处|继续|"
+    r"怎么玩|怎么打|开局|早战|编制|配比|船坞|产线|分配|合理吗|规划|建议|思路|教学|带玩|下一步|该做什么|怎么办"
+)
 
 
 def _topic_icon(icon, text):
@@ -512,6 +520,38 @@ def _extract_equipment_stock(country, player, labels, types=None, amounts=None):
     return [text for _, _, text in rows]
 
 
+def _extract_diplomacy(country, player):
+    """Extract strictly own-country war/wargoal/faction status tags (never enemy troops/factories)."""
+    if country is None or not player:
+        return []
+    out = []
+    at_war = country.get("at_war")
+    if at_war == "yes":
+        out.append("状态: 交战中")
+    elif at_war == "no":
+        out.append("状态: 和平期")
+    wars, wargoals = [], []
+    for holder_key in ("diplomacy", "relations", "active_wars"):
+        holder = country.block(holder_key)
+        if holder is None or not _own_block(holder, player):
+            continue
+        for key, child in holder.children():
+            if not key or not TAG.fullmatch(key) or key == player:
+                continue
+            if child.get("war") == "yes" and key not in wars:
+                wars.append(key)
+            if (child.get("is_wargoal") == "yes" or child.block("justifying_wargoal") is not None) and key not in wargoals:
+                wargoals.append(key)
+    faction = country.get("faction")
+    if isinstance(faction, str) and faction.strip() and not private_text(faction):
+        out.append("阵营: " + _plain(faction)[:20])
+    if wars:
+        out.append("交战对象: " + "、".join(wars[:6]))
+    if wargoals:
+        out.append("正在造宣称: " + "、".join(wargoals[:4]))
+    return out[:4]
+
+
 def _extract_army_composition(country, player, labels):
     divs, _ = divisions(country, player)
     if not divs:
@@ -622,6 +662,8 @@ class Session:
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._nudges = []
+        self.campaign_coach = CampaignCoach()
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
@@ -694,6 +736,8 @@ class Session:
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._nudges = []
+        self.campaign_coach.reset()
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
@@ -708,6 +752,7 @@ class Session:
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_READY)
         self._write(KEY_ALERT, "")
+        self._write(KEY_ALERT_TIP, DEFAULT_TOGGLE_TIP)
         return True
 
     def _read_encoding(self):
@@ -784,6 +829,12 @@ class Session:
         if not self.paused and self._alert_due(now):
             self.anchor = now
             self._check_alerts(now)
+        else:
+            combined = self._combined_alerts()
+            if len(combined) > 1 and self._alert_since is not None and now - self._alert_since >= ALERT_ROTATE_INTERVAL:
+                self._alert_index = (self._alert_index + 1) % len(combined)
+                self._alert_since = now
+                self._write(KEY_ALERT, self._alert_bubble())
 
     def _alert_due(self, now):
         if self.paused:
@@ -911,7 +962,7 @@ class Session:
             return self._same_campaign(local, player)
 
         if event_question(question) and not LOCAL_COMMAND.search(question):
-            return self._event(facts, frame, valid)
+            return self._event(facts, frame, valid, campaign)
 
         def choose(report):
             if not (country is not None and player and self.supported and local[0] in ("single", "multi")):
@@ -1001,13 +1052,46 @@ class Session:
             return lines, []
         return _model_lines(question, lines or []), []
 
-    def _event(self, facts, frame, valid):
-        """Read the visible popup once. The model may only choose one of its visible labels."""
+    def _read_plugin_event(self):
+        raw = self._probe("event.get")
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        title = data.get("title")
+        options = data.get("options")
+        if not isinstance(title, str) or not isinstance(options, list):
+            return None
+        return title, [item for item in options if isinstance(item, str)]
+
+    def _event(self, facts, frame, valid, campaign=None):
+        """Read the visible popup once (plugin live widgets first, OCR fallback). The model may only choose a visible label."""
         self.desk.change_topic()
         self.coach.reset()
         unchecked = ([(ARMY, EVENT_UNCHECKED), (ARMY, EVENT_HINT)], [])
         if self.events is None:
             self.events = EventIndex(self.game_dir)
+        check_campaign = campaign if campaign is not None else valid
+        # Try direct plugin widget read first (works while paused without OCR).
+        try:
+            live = self._read_plugin_event()
+            if live is not None and check_campaign():
+                title, options = live
+                popup = self.events.match_text(title, options)
+                if popup is not None and check_campaign():
+                    enriched = self._enrich_facts(facts, None, facts.get("tag"))
+                    advice = self.coach.advise_event(enriched, popup, check_campaign) if len(popup["options"]) >= 2 else None
+                    if not check_campaign():
+                        return unchecked
+                    return _render_event(popup, advice)
+        except Disconnected:
+            raise
+        except Exception:
+            pass
         if not valid():
             return unchecked
         try:
@@ -1073,10 +1157,20 @@ class Session:
         """Route every gameplay question directly to the LLM, supplying live country facts + local game intel."""
         if not campaign():
             return [], []
+        self.campaign_coach.note_question(question, player)
         enriched = self._enrich_facts(facts, country, player)
         intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign, line_rows)
         if intel:
             enriched["local_intel"] = intel
+        playbook = select_playbook(player, question, enriched)
+        if playbook:
+            enriched["playbook_120"] = playbook
+        plan = self.campaign_coach.summary(enriched)
+        if plan:
+            enriched["campaign_plan"] = plan
+        leaks = audit_leaks(enriched)
+        if leaks:
+            enriched["coach_leaks"] = leaks
         if not campaign():
             return [], []
         try:
@@ -1140,6 +1234,9 @@ class Session:
             if spirits:
                 enriched["active_spirits"] = spirits
         if country is not None and player:
+            stamp = game_date(country)
+            if stamp is not None:
+                enriched["game_date"] = f"{stamp.year:04d}.{stamp.month:02d}.{stamp.day:02d}"
             labels = self.labels or _GameLabels(self.game_dir)
             try:
                 types = variant_types(country, player)
@@ -1149,6 +1246,7 @@ class Session:
                 types, amounts = {}, {}
             enriched.setdefault("tag", player)
             for key, fn in (
+                ("diplomacy_status", lambda: _extract_diplomacy(country, player)),
                 ("mil_lines", lambda: _extract_mil_lines(country, player, labels, types, amounts)),
                 ("naval_lines", lambda: _extract_naval_lines(country, player, labels, types, amounts)),
                 ("construction_queue", lambda: _extract_construction(country, player, labels)),
@@ -1348,6 +1446,7 @@ class Session:
         self.connected = False
         if self.desk is not None:
             self.desk.reset()
+        self.campaign_coach.reset()
         self.coach.reset()
         self.history.clear()
         self.more.clear()
@@ -1404,6 +1503,8 @@ class Session:
         self.history = []
         self.more = []
         self.alerts = Alerts()
+        self._nudges = []
+        self.campaign_coach.reset()
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
@@ -1416,10 +1517,12 @@ class Session:
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_NEW_GAME)
         self._write(KEY_ALERT, "")
+        self._write(KEY_ALERT_TIP, DEFAULT_TOGGLE_TIP)
         self._auto_probe = None
 
     def _clear(self):
         self.performance = Performance()
+        self.campaign_coach.reset()
         self.coach.reset()
         self.desk.reset()
         self._reset_visual()
@@ -1462,20 +1565,51 @@ class Session:
             self.more = self.more[ALERTS_SHOWN_FIRST:]
         self._push_round(MORE_COMMAND, lines, None)
 
+    def _combined_alerts(self):
+        items = list(self.alerts.active.values())
+        seen = {body for _, body in items}
+        for icon, body in self._nudges:
+            if body not in seen:
+                items.append((icon, body))
+                seen.add(body)
+        return items
+
+    def _alert_tooltip(self, combined):
+        if not combined:
+            return DEFAULT_TOGGLE_TIP
+        rows = ["%d. %s" % (i, body) for i, (_, body) in enumerate(combined, 1)]
+        return DEFAULT_TOGGLE_TIP + "\\n\\n§Y未处理事项（共%d项）：§!\\n" % len(combined) + "\\n".join(rows)
+
     def _update_alerts(self, facts, now=None):
         before = self.alerts.active.copy()
+        before_nudges = list(self._nudges)
         new = self.alerts.update(facts)
+        if self.auto_alerts:
+            event_title = ""
+            try:
+                live = self._read_plugin_event()
+                if live is not None:
+                    event_title = live[0]
+            except Disconnected:
+                raise
+            except Exception:
+                event_title = ""
+            self._nudges = coach_nudges(facts, active_event_title=event_title)
+        else:
+            self._nudges = []
         if self.alerts.active != before:
             self.more = []
-        keys = tuple(self.alerts.active)
+        combined = self._combined_alerts()
+        before_combined = list(before.values()) + [n for n in before_nudges if n not in before.values()]
         now = self.clock() if now is None else now
-        if tuple(before) != keys or len(keys) < 2:
+        if combined != before_combined or len(combined) < 2:
             self._alert_index, self._alert_since = 0, now
         elif now - self._alert_since >= ALERT_ACTIVE_INTERVAL:
-            self._alert_index = (self._alert_index + 1) % len(keys)
+            self._alert_index = (self._alert_index + 1) % len(combined)
             self._alert_since = now
         self._write(KEY_TITLE, self._title())
         self._write(KEY_ALERT, self._alert_bubble())
+        self._write(KEY_ALERT_TIP, self._alert_tooltip(combined))
         if self.had_alerts and not self.alerts.active:
             self._write(KEY_STATUS, STATUS_RESOLVED)
         elif new:
@@ -1483,7 +1617,7 @@ class Session:
         self.had_alerts = bool(self.alerts.active)
 
     def _alert_bubble(self):
-        active = list(self.alerts.active.values())
+        active = self._combined_alerts()
         if not active:
             return ""
         index = self._alert_index % len(active)
@@ -1599,6 +1733,9 @@ class Session:
         verdict = _VERDICT_PREFIX.match(body)
         if verdict and verdict.group(1):
             return "§Y结论：§!" + verdict.group(1)
+        leak = _LEAK_PREFIX.match(body)
+        if leak and leak.group(1):
+            return "§C顺手提醒：§!" + leak.group(1)
         label = _LABEL_PREFIX.match(body)
         if label:
             color = "g" if label.group(1) in ("依据", "现状") else "Y"
@@ -1622,6 +1759,8 @@ class Session:
         previous = None
         for idx, (icon, text) in enumerate(lines):
             if idx == 1 and _VERDICT_PREFIX.match(lines[0][1]) and _STEP_PREFIX.match(text):
+                rendered.append("")
+            elif idx > 0 and _LEAK_PREFIX.match(text):
                 rendered.append("")
             key = icon if icon.startswith("flag:") else _topic_icon(icon, text)
             rendered.append(self._render(icon, text, player, shown=key != previous))

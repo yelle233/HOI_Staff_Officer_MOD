@@ -43,7 +43,8 @@ const size_t kVtableNameSlot = 0xa8;
 const size_t kMaxBoxChars = 65536;
 const char kLocPrefix[] = "AI_ADVISOR_";
 const char kInputBox[] = "ai_advisor_input";
-const char* const kWritableKeys[] = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE", "AI_ADVISOR_ALERT"};
+const char* const kWritableKeys[] = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE",
+                                     "AI_ADVISOR_ALERT", "AI_ADVISOR_ALERT_TIP"};
 struct TextTarget {
     const char* widget;
     const char* key;
@@ -55,6 +56,9 @@ const TextTarget kTextTargets[] = {
     {"ai_advisor_toggle_label", "AI_ADVISOR_TITLE"},
     {"ai_advisor_alert_text", "AI_ADVISOR_ALERT"},
 };
+const size_t kMaxEventTextBytes = 1024;
+const size_t kMaxEventBoxes = 32;
+const size_t kMaxEventOptions = 8;
 const size_t kMaxSubmitQueue = 8;
 const size_t kMaxSubmitBytes = 1024;
 const size_t kMaxLocValueBytes = 64 * 1024;
@@ -87,9 +91,17 @@ struct TrackedTextBox {
     const char* widget = nullptr;
     const char* key = nullptr;
 };
+struct TrackedEventBox {
+    void* box = nullptr;
+    std::string widget;
+    std::string text;
+    uint64_t seq = 0;
+};
 std::recursive_mutex g_lock;
 std::vector<std::pair<std::string, TrackedBox>> g_boxes;
 std::vector<TrackedTextBox> g_textBoxes;
+std::vector<TrackedEventBox> g_eventBoxes;
+uint64_t g_eventSeq = 0;
 std::vector<std::pair<std::string, std::string>> g_submits;
 
 core::SubmitGate g_submitGate;
@@ -349,6 +361,84 @@ void UntrackTextBox(void* box) {
             i++;
         }
     }
+    for (size_t i = 0; i < g_eventBoxes.size();) {
+        if (g_eventBoxes[i].box == box) {
+            g_eventBoxes.erase(g_eventBoxes.begin() + i);
+        } else {
+            i++;
+        }
+    }
+}
+
+bool IsEventWidget(const char* name) {
+    return strcmp(name, "Title") == 0 || strcmp(name, "Description") == 0 || strcmp(name, "Name") == 0;
+}
+
+struct MsvcStrCopy {
+    const MsvcString* src;
+    char buf[kMaxEventTextBytes];
+    size_t len;
+    bool ok;
+};
+void CallCopyMsvcString(void* p) {
+    auto* r = static_cast<MsvcStrCopy*>(p);
+    if (!r->src || r->src->size == 0) {
+        r->len = 0;
+        r->ok = true;
+        return;
+    }
+    size_t n = r->src->size;
+    if (n > kMaxEventTextBytes) n = kMaxEventTextBytes;
+    const char* ptr = r->src->cap > 15 ? r->src->ptr : r->src->buf;
+    if (!ptr) return;
+    memcpy(r->buf, ptr, n);
+    while (n > 0 && r->src->size > kMaxEventTextBytes && (static_cast<unsigned char>(r->buf[n - 1]) & 0xC0) == 0x80) n--;
+    if (n > 0 && r->src->size > kMaxEventTextBytes && (static_cast<unsigned char>(r->buf[n - 1]) & 0xC0) == 0xC0) n--;
+    r->len = n;
+    r->ok = true;
+}
+
+void AppendJsonEscaped(std::string& out, const std::string& s) {
+    out.push_back('"');
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x20) {
+            char buf[8];
+            snprintf(buf, sizeof buf, "\\u%04x", c);
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    out.push_back('"');
+}
+
+void RecordEventBox(void* box, const char* widget, const MsvcString* text) {
+    if (!text) return;
+    MsvcStrCopy copy{text, {}, 0, false};
+    if (!Guard(CallCopyMsvcString, &copy, "reading an event text box") || !copy.ok) return;
+    std::string val(copy.buf, copy.len);
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (val.empty()) {
+        for (size_t i = 0; i < g_eventBoxes.size();) {
+            if (g_eventBoxes[i].box == box) g_eventBoxes.erase(g_eventBoxes.begin() + i);
+            else i++;
+        }
+        return;
+    }
+    uint64_t seq = ++g_eventSeq;
+    for (auto& e : g_eventBoxes) {
+        if (e.box == box) {
+            e.widget = widget;
+            e.text = std::move(val);
+            e.seq = seq;
+            return;
+        }
+    }
+    if (g_eventBoxes.size() >= kMaxEventBoxes) g_eventBoxes.erase(g_eventBoxes.begin());
+    g_eventBoxes.push_back({box, widget, std::move(val), seq});
 }
 
 void __fastcall hk_itbSetText(void* box, MsvcString* text) {
@@ -356,6 +446,10 @@ void __fastcall hk_itbSetText(void* box, MsvcString* text) {
     if (!box || !g_itbVt) return;
     BoxName bn{box, g_itbVt, {}, false};
     if (!Guard(CallBoxName, &bn, "reading an instant text box name") || !bn.ok) return;
+    if (IsEventWidget(bn.name)) {
+        RecordEventBox(box, bn.name, text);
+        return;
+    }
     const TextTarget* target = MatchTextTarget(bn.name);
     if (!target) return;
     {
@@ -724,6 +818,52 @@ bool TakeSubmit(const std::string& name, std::string* utf8) {
         return true;
     }
     return false;
+}
+
+bool ActiveEvent(std::string* outJson) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const TrackedEventBox* desc = nullptr;
+    const TrackedEventBox* title = nullptr;
+    std::vector<const TrackedEventBox*> options;
+    for (const auto& e : g_eventBoxes) {
+        if (e.text.empty()) continue;
+        if (e.widget == "Description") {
+            if (!desc || e.seq > desc->seq) desc = &e;
+        } else if (e.widget == "Title") {
+            if (!title || e.seq > title->seq) title = &e;
+        } else if (e.widget == "Name") {
+            options.push_back(&e);
+        }
+    }
+    if (!desc) {
+        outJson->clear();
+        return false;
+    }
+    // Keep only options updated near the active Description so stale widgets from other windows are excluded.
+    for (size_t i = 1; i < options.size(); i++) {
+        const TrackedEventBox* key = options[i];
+        size_t j = i;
+        while (j > 0 && options[j - 1]->seq > key->seq) {
+            options[j] = options[j - 1];
+            j--;
+        }
+        options[j] = key;
+    }
+    if (options.size() > kMaxEventOptions) {
+        options.erase(options.begin(), options.end() - kMaxEventOptions);
+    }
+    std::string j = "{\"title\":";
+    AppendJsonEscaped(j, title ? title->text : std::string());
+    j += ",\"description\":";
+    AppendJsonEscaped(j, desc->text);
+    j += ",\"options\":[";
+    for (size_t i = 0; i < options.size(); i++) {
+        if (i) j.push_back(',');
+        AppendJsonEscaped(j, options[i]->text);
+    }
+    j += "]}";
+    *outJson = std::move(j);
+    return true;
 }
 
 }  // namespace text

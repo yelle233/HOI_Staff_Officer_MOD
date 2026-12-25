@@ -619,6 +619,17 @@ def test_grounding_readable_chinese_rejects_mixed_and_unbound_claims(text):
     assert rows == [] and rewrite is True
 
 
+@pytest.mark.parametrize("text", [
+    "建议填线用18宽9步",
+    "38年起逐步转军工",
+    "攒150政治点切战时经济",
+    "中坦师组织度保持30以上",
+])
+def test_grounding_allows_standard_120_veteran_advice_examples(text):
+    rows, rewrite = answer.validate(reply(line(text, kind="advice")), GROUND_READABLE, GROUND_READABLE, "")
+    assert len(rows) == 1 and rewrite is False
+
+
 @pytest.mark.parametrize("text", ["先拿下制空权再进攻", "建议依托地形防御", "装甲沿平原突破，利用地形",
                                   "目前有120个师", "现有120个师", "还剩120个师", "燃料10%，政治点12",
                                   "稳定度95%燃料10%"])

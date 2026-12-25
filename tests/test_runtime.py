@@ -29,7 +29,7 @@ MARKERS_KEY = "AI_ADVISOR_MARKERS"
 SINGLE = "Launching SINGLEPLAYER-game\n"
 MULTI = "Launching MULTIPLAYER-game\n"
 ALLOWED_CMDS = {"status", "loc.hex", "player", "country", "loc.set", "submit.poll"}
-ALLOWED_KEYS = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE", "AI_ADVISOR_ALERT"}
+ALLOWED_KEYS = {"AI_ADVISOR_LOG", "AI_ADVISOR_STATUS", "AI_ADVISOR_TITLE", "AI_ADVISOR_ALERT", "AI_ADVISOR_ALERT_TIP"}
 GFX = """spriteTypes = {
     spriteType = { name = "GFX_pol_power" texturefile = "gfx/texticons/pol.dds" }
     spriteType = { name = "GFX_fuel_texticon" texturefile = "gfx/texticons/fuel.dds" }
@@ -3095,3 +3095,91 @@ def test_desktop_entries_open_the_native_window_and_never_a_browser(monkeypatch)
     assert entry.main(["--desktop"]) == 0
     assert entry.main(["--settings"]) == 0
     assert calls == [False, True]
+
+
+def test_plugin_event_get_matches_static_event_while_paused(tmp_path):
+    from advisor.events import EventIndex
+
+    game = game_dir(tmp_path)
+    (game / "events").mkdir(parents=True, exist_ok=True)
+    (game / "localisation" / "simp_chinese").mkdir(parents=True, exist_ok=True)
+    (game / "events" / "demo.txt").write_text(
+        'country_event = { id = demo.1 title = demo.1.t desc = demo.1.d '
+        'option = { name = demo.1.a add_political_power = 50 } '
+        'option = { name = demo.1.b add_stability = 0.05 } }',
+        encoding="utf-8",
+    )
+    (game / "localisation" / "simp_chinese" / "demo_l_simp_chinese.yml").write_text(
+        '\ufeffl_simp_chinese:\n'
+        ' demo.1.t:0 "工业扩张会议"\n'
+        ' demo.1.d:0 "部门提出了两份方案。"\n'
+        ' demo.1.a:0 "优先加政治点"\n'
+        ' demo.1.b:0 "优先稳民心"\n',
+        encoding="utf-8",
+    )
+    ctx = make(tmp_path, profile=True, model='{"choice":1,"reason":"当前优先攒政治点"}',
+               countries={"GER": country_text("date=1936.5.12.12 at_war=no politics={political_power=80}")})
+    ctx.session.events = EventIndex(game)
+    ctx.client.replies["event.get"] = lambda: json.dumps({
+        "title": "工业扩张会议",
+        "description": "部门提出了两份方案。",
+        "options": ["优先加政治点", "优先稳民心"],
+    }, ensure_ascii=False)
+    # Works even while paused with no frame capture!
+    ctx.session.paused = True
+    ask(ctx, "这个事件该怎么选")
+    shown = ctx.client.last_log()
+    assert "工业扩张会议" in shown
+    assert "建议选" in shown and "优先加政治点" in shown
+    assert "政治点+50" in shown and "稳定度+5个百分点" in shown
+
+
+def test_veteran_context_fields_and_leak_formatting_in_llm_first(tmp_path):
+    rich = country_text(
+        'date=1938.4.1.12 at_war=yes '
+        'politics={ political_power=200 ideas={ civilian_economy } } '
+        'diplomacy={ POL={ war=yes } HOL={ is_wargoal=yes } } '
+        'production={ general_lines={ building={ type=industrial_complex active_factories=15 } } }'
+    )
+    reply_json = json.dumps({"lines": [
+        {"icon": "army", "kind": "advice", "text": "结论：优先切战时经济并补齐步兵装备"},
+        {"icon": "mil_factory", "kind": "advice", "text": "1. 改建军工保产线"},
+        {"icon": "political_power", "kind": "advice", "text": "顺手提醒：政治点200，可切部分动员"},
+    ]}, ensure_ascii=False)
+    ctx = make(tmp_path, profile=True, countries={"GER": rich}, model=reply_json)
+    ctx.session.llm_first = True
+    ask(ctx, "我想走历史线")
+    ask(ctx, "历史线现在怎么玩，下一步该做什么")
+    sent = json.loads(ctx.sent[-1][-1]["content"])["本国摘要"]
+    assert sent["game_date"] == "1938.04.01"
+    assert any("交战中" in s for s in sent["diplomacy_status"])
+    assert any("POL" in s for s in sent["diplomacy_status"])
+    assert any("HOL" in s for s in sent["diplomacy_status"])
+    assert any("德三1.20" in s for s in sent["playbook_120"])
+    assert any("历史线" in s for s in sent["campaign_plan"])
+    assert any("全面战争期" in s for s in sent["campaign_plan"])
+    assert any("150" in s and "部分动员" in s for s in sent["coach_leaks"])
+    shown = ctx.client.last_log()
+    assert "§C顺手提醒：§!" in shown
+    assert "\\n\\n" in shown
+
+
+def test_stacked_alert_carousel_and_full_hover_tooltip(tmp_path):
+    ctx = make(tmp_path, countries={"GER": country_text(THREE_ALERTS)})
+    ctx.session.auto_alerts = True
+    ctx.session.step()
+    first = ctx.client.log_values("AI_ADVISOR_ALERT")[-1]
+    assert "【紧急1/3】" in first
+    tip = ctx.client.log_values("AI_ADVISOR_ALERT_TIP")[-1]
+    assert "未处理事项（共3项）" in tip
+    assert "1. " in tip and "2. " in tip and "3. " in tip
+    ctx.clock.t = 5.0
+    ctx.session.step()
+    second = ctx.client.log_values("AI_ADVISOR_ALERT")[-1]
+    assert "【紧急2/3】" in second
+    # Resolving clears tooltip back to default
+    ctx.countries["GER"] = country_text(RESOLVED_TEXT)
+    ctx.clock.t = 15
+    ctx.session.step()
+    assert ctx.client.log_values("AI_ADVISOR_ALERT")[-1] == ""
+    assert ctx.client.log_values("AI_ADVISOR_ALERT_TIP")[-1] == runtime.DEFAULT_TOGGLE_TIP

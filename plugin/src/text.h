@@ -19,5 +19,6 @@ bool BoxClear(const std::string& name);
 bool HookInput(HWND hwnd, HINSTANCE self);
 void OnFrame();
 bool TakeSubmit(const std::string& name, std::string* utf8);
+bool ActiveEvent(std::string* outJson);
 
 }  // namespace text

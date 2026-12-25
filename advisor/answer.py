@@ -133,11 +133,14 @@ def _extract_rows(content):
 
 
 _EXAMPLE = re.compile(
-    r"\d{1,2}步\d{1,2}炮|(?:19)?\d{2}年(?=开局|早战)|\d{1,3}天(?=国策)|"
-    r"攒\d{1,3}政治点(?:数)?(?=.{0,8}(?:宣称|造战|造核|更换))|"
-    r"(?:分配|提到|补齐|保留|留|改用|建议投入|保持)\d{1,3}个?(?:船坞|军工厂?|工厂|坞|厂)")
+    r"\d{1,2}步(?:\d{1,2}炮|填线|纯步)?|\d{1,2}(?:[-~至到]\d{1,2})?宽|"
+    r"(?:19)?\d{2}(?:[-~至到](?:19)?\d{2})?年(?=开局|早战|转军工|民转军|造民工|开战|前|初|中|底|起)|"
+    r"\d{1,3}天(?=国策)|"
+    r"(?:攒|满|够|花|需)?\d{1,3}政治点(?:数)?(?=.{0,10}(?:宣称|造战|造核|更换|切|法案|顾问|动员|经济))|"
+    r"组织度(?:保持|不低于|至少|≥|>=|高于)\d{1,2}(?:以上)?|"
+    r"(?:分配|提到|补齐|保留|留|改用|建议投入|保持|拉到|给)\d{1,3}个?(?:船坞|军工厂?|工厂|坞|厂)")
 _OBSERVED = re.compile(r"已|目前|现有|当前|现在|实际|观测|预计|预测|敌|敌方|敌军")
-_PREFIX = re.compile(r"^(?:结论|建议|依据|现状|操作)[:：] *|^(?:[1-9]|1[0-2])[.、)](?!\d) *")
+_PREFIX = re.compile(r"^(?:结论|建议|依据|现状|操作|顺手提醒)[:：] *|^(?:[1-9]|1[0-2])[.、)](?!\d) *")
 
 
 def _plain_fallback(content, key):
@@ -256,7 +259,8 @@ def scope_unknown(text):
 
 
 _LOCAL_DETAIL_FIELDS = ("equipment_stock", "mil_lines", "naval_lines", "local_intel", "construction_queue",
-                        "active_research", "army_composition")
+                        "active_research", "army_composition", "diplomacy_status", "playbook_120",
+                        "campaign_plan", "coach_leaks")
 
 
 def _grounded(text, kind, selected, allowed):

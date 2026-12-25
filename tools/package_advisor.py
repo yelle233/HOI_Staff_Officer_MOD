@@ -20,6 +20,7 @@ SOURCES = (
     "advisor/__init__.py", "advisor/__main__.py", "advisor/setup.html",
     "advisor/settings.py", "advisor/transport.py", "advisor/focus.py",
     "advisor/guide.py", "advisor/coach.py", "advisor/events.py", "advisor/diagnostics.py", "advisor/trends.py",
+    "advisor/playbook.py",
     "advisor/answer.py", "advisor/providers.py", "advisor/desktop.py", "advisor/win32.py",
     "advisor/facts.py", "advisor/runtime.py", "advisor/capture.py", "advisor/observation.py",
     "advisor/dialogue.py", "advisor/readiness.py", "advisor/materiel.py",

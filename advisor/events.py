@@ -244,3 +244,36 @@ class EventIndex:
         return {"title": event["title"], "description": event["description"],
                 "options": [{"text": label, "effects": effects, "partial": partial}
                             for label, effects, partial in chosen]}
+
+    def match_text(self, title: str, options: list[str]):
+        """Match live plugin widget text (title + options) against unique static event rules."""
+        titles, labels = self._load()
+        if not titles or not isinstance(title, str) or not isinstance(options, list):
+            return None
+        if PRIVATE.search(title) or private_text(title):
+            return None
+        norm_title = _norm(title)
+        if not norm_title or norm_title not in titles or len(titles[norm_title]) != 1:
+            return None
+        event = titles[norm_title][0]
+        own = {label for label, _, _ in event["options"]}
+        seen = []
+        for raw_opt in options:
+            if not isinstance(raw_opt, str) or PRIVATE.search(raw_opt) or private_text(raw_opt):
+                return None
+            norm_opt = _norm(raw_opt)
+            if not norm_opt:
+                continue
+            if norm_opt in labels and norm_opt not in own:
+                return None
+            if norm_opt in own:
+                seen.append(norm_opt)
+        if len(seen) != len(set(seen)) or seen != [label for label, _, _ in event["options"] if label in seen]:
+            return None
+        chosen = [option for option in event["options"] if option[0] in seen]
+        defined = len(event["options"])
+        if (defined == 1 and len(chosen) != 1) or (defined > 1 and len(chosen) < 2):
+            return None
+        return {"title": event["title"], "description": event["description"],
+                "options": [{"text": label, "effects": effects, "partial": partial}
+                            for label, effects, partial in chosen]}
