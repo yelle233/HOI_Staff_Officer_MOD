@@ -263,6 +263,13 @@ class Coach:
         except Exception:
             return False
 
+    def _novice_mode(self) -> bool:
+        fn = getattr(self.store, "novice_mode_enabled", None)
+        try:
+            return (fn() is True) if callable(fn) else False
+        except Exception:
+            return False
+
     def ask(self, question: str, facts: dict, local_lines: list[tuple[str, str]],
             *, on_progress=None) -> list[tuple[str, str]]:
         if private_text(question):
@@ -296,9 +303,11 @@ class Coach:
             "world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics",
         ))
         full_intel = self._full_intel() or has_world
+        novice_mode = self._novice_mode()
         retried = backup = refused = repair = False
         while True:
-            payload = messages(question, selected, self._history, repair=repair, full_intel=full_intel)
+            payload = messages(question, selected, self._history, repair=repair,
+                               full_intel=full_intel, novice_mode=novice_mode)
             try:
                 if self.send is chat and callable(on_progress):
                     last_emit = [0.0, 0]

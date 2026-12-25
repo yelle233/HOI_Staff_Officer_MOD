@@ -4,6 +4,7 @@ import re
 
 from .answer import clean, private_text
 from .facts import TAG
+from .opener import opener_nudge
 
 CORE_120_MECHANICS = {
     "army": "1.20陆军: 填线常用9步(18宽)+工兵/支援炮/支援防空；进攻可用9步1炮或30-36宽中坦配摩步机步,组织度保持30以上",
@@ -221,6 +222,9 @@ def coach_nudges(facts: dict, active_event_title: str = "") -> list[tuple[str, s
         title = clean(active_event_title)[:16]
         if title:
             nudges.append(("focus", f"事件弹窗：{title}，可问参谋怎么选"))
+    op_nudge = opener_nudge(facts.get("tag"), facts)
+    if op_nudge is not None and op_nudge[1] not in {b for _, b in nudges}:
+        nudges.append(op_nudge)
     pp = _int_or_none(facts.get("political_power"))
     laws = facts.get("active_laws")
     law_list = [x for x in laws if isinstance(x, str)] if isinstance(laws, list) else []

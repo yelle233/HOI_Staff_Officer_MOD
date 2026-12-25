@@ -30,6 +30,57 @@ MOD_FILES = {
     "localisation/simp_chinese/ai_advisor_l_simp_chinese.yml",
 }
 MOD_FOLDERS = {p.as_posix() for name in MOD_FILES for p in Path(name).parents}
+PANEL_PRESETS = {
+    "compact": {
+        "y": -556, "w": 380, "h": 456, "cmd_x": 378,
+        "log_w": 354, "log_h": 290, "log_mw": 330, "log_mh": 286,
+        "q_xs": (2, 96, 190, 284), "q_y": 338, "ql_y": 344,
+        "status_y": 374, "status_mw": 348,
+        "input_y": 398, "input_w": 348, "edit_w": 332,
+    },
+    "standard": None,
+    "large": {
+        "y": -740, "w": 540, "h": 640, "cmd_x": 538,
+        "log_w": 514, "log_h": 474, "log_mw": 490, "log_mh": 470,
+        "q_xs": (16, 154, 292, 430), "q_y": 522, "ql_y": 528,
+        "status_y": 558, "status_mw": 508,
+        "input_y": 582, "input_w": 508, "edit_w": 492,
+    },
+}
+
+
+def render_panel_gui(gui_bytes: bytes, panel_size: str = "standard") -> bytes:
+    """Transform ai_advisor.gui coordinates for compact/large tiers; standard is byte-identical."""
+    preset = PANEL_PRESETS.get(panel_size)
+    if not preset:
+        return gui_bytes
+    text = gui_bytes.decode("utf-8")
+    replacements = (
+        ("position = { x = 10 y = -606 }", f"position = {{ x = 10 y = {preset['y']} }}"),
+        ("size = { width = 420 height = 506 }", f"size = {{ width = {preset['w']} height = {preset['h']} }}"),
+        ("position = { x = 418 y = 4 }", f"position = {{ x = {preset['cmd_x']} y = 4 }}"),
+        ("size = { width = 394 height = 340 }", f"size = {{ width = {preset['log_w']} height = {preset['log_h']} }}"),
+        ("maxWidth = 370\r\n\t\t\t\tmaxHeight = 336", f"maxWidth = {preset['log_mw']}\r\n\t\t\t\tmaxHeight = {preset['log_mh']}"),
+        ("maxWidth = 370\n\t\t\t\tmaxHeight = 336", f"maxWidth = {preset['log_mw']}\n\t\t\t\tmaxHeight = {preset['log_mh']}"),
+        ("position = { x = 16 y = 388 }", f"position = {{ x = {preset['q_xs'][0]} y = {preset['q_y']} }}"),
+        ("position = { x = 16 y = 394 }", f"position = {{ x = {preset['q_xs'][0]} y = {preset['ql_y']} }}"),
+        ("position = { x = 114 y = 388 }", f"position = {{ x = {preset['q_xs'][1]} y = {preset['q_y']} }}"),
+        ("position = { x = 114 y = 394 }", f"position = {{ x = {preset['q_xs'][1]} y = {preset['ql_y']} }}"),
+        ("position = { x = 212 y = 388 }", f"position = {{ x = {preset['q_xs'][2]} y = {preset['q_y']} }}"),
+        ("position = { x = 212 y = 394 }", f"position = {{ x = {preset['q_xs'][2]} y = {preset['ql_y']} }}"),
+        ("position = { x = 310 y = 388 }", f"position = {{ x = {preset['q_xs'][3]} y = {preset['q_y']} }}"),
+        ("position = { x = 310 y = 394 }", f"position = {{ x = {preset['q_xs'][3]} y = {preset['ql_y']} }}"),
+        ("position = { x = 16 y = 424 }", f"position = {{ x = 16 y = {preset['status_y']} }}"),
+        ("maxWidth = 388", f"maxWidth = {preset['status_mw']}"),
+        ("position = { x = 16 y = 448 }", f"position = {{ x = 16 y = {preset['input_y']} }}"),
+        ("size = { width = 388 height = 34 }", f"size = {{ width = {preset['input_w']} height = 34 }}"),
+        ("size = { x = 372 y = 22 }", f"size = {{ x = {preset['edit_w']} y = 22 }}"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text.encode("utf-8")
+
+
 CREATE_NO_WINDOW = 0x08000000
 FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 
@@ -307,12 +358,16 @@ def check_mod_target(user):
     _check_mod_ours(Path(user) / "mod")
 
 
-def install_mod(user, mod_src, *, _plan=None):
+def install_mod(user, mod_src, *, _plan=None, panel_size="standard"):
     mod_root = Path(user) / "mod"
     old, _ = _check_mod_ours(mod_root)
     title, files, _ = _read_mod(Path(mod_src))
     if title == RELEASE_TITLE and files.keys() != MOD_FILES:
         _refuse(mod_src)
+    gui_key = "interface/ai_advisor.gui"
+    if gui_key in files:
+        files = dict(files)
+        files[gui_key] = render_panel_gui(files[gui_key], panel_size)
     dst = mod_root / MOD_DIR
     new = {dst / name: data for name, data in files.items()}
     descriptor = files["descriptor.mod"].rstrip(b"\r\n")
@@ -394,7 +449,7 @@ class Status:
 ACTIONS = ("install", "update", "mod-only", "uninstall")
 
 
-def _build(action, base, user, game):
+def _build(action, base, user, game, *, panel_size="standard"):
     """Preflight every destination and return (plan, info). Nothing is written here."""
     plan, info = [], {}
     user = Path(user)
@@ -405,7 +460,7 @@ def _build(action, base, user, game):
         return plan, info
     if action in ("install", "update") and game is not None:
         info["dll"] = install_plugin(game, Path(base) / "payload" / PLUGIN_DLL, _plan=plan)
-    info["mod"] = install_mod(user, Path(base) / "payload" / "mod" / MOD_DIR, _plan=plan)
+    info["mod"] = install_mod(user, Path(base) / "payload" / "mod" / MOD_DIR, _plan=plan, panel_size=panel_size)
     return plan, info
 
 
@@ -419,7 +474,7 @@ def _messages(action, game, info):
                     "请打开启动器，在“模组”页启用“%s”。" % RELEASE_TITLE]
 
 
-def perform(action, base, user, game, *, _checked=False):
+def perform(action, base, user, game, *, _checked=False, panel_size="standard"):
     """Non-interactive install, update, mod-only or uninstall. The caller owns prompts and console output."""
     if action not in ACTIONS:
         return Status(2, ("未知操作，已停止，未做任何修改。",))
@@ -428,7 +483,7 @@ def perform(action, base, user, game, *, _checked=False):
     try:
         if action in ("install", "update") and game is None:
             return Status(4, ("没有找到游戏目录，已停止安装。",))
-        plan, info = _build(action, base, user, game)
+        plan, info = _build(action, base, user, game, panel_size=panel_size)
         # The game may have started during the directory prompt or preflight.
         if game_running():
             return Status(3, (GAME_RUNNING_HINT,))
@@ -440,12 +495,39 @@ def perform(action, base, user, game, *, _checked=False):
         return Status(6, (PERMISSION_HINT.format(error=exc),))
 
 
-def inspect(base, user, game):
+def apply_panel_size(base, user, panel_size, *, _checked=False):
+    """Update only interface/ai_advisor.gui when the mod is already installed and game is closed."""
+    if panel_size not in PANEL_PRESETS:
+        return Status(2, ("未知面板尺寸档位。",))
+    if not _checked and game_running():
+        return Status(3, ("已保存尺寸偏好。游戏仍在运行，关闭游戏后再切换或重开游戏生效。",))
+    try:
+        mod_root = Path(user) / "mod"
+        old, _ = _check_mod_ours(mod_root)
+        if not old:
+            return Status(0, ("已保存尺寸偏好，安装模组时会自动应用。",))
+        gui_src = Path(base) / "payload" / "mod" / MOD_DIR / "interface" / "ai_advisor.gui"
+        src_bytes = _read_file(gui_src)
+        if not src_bytes:
+            return Status(4, ("找不到源界面文件，已保存偏好。",))
+        target = mod_root / MOD_DIR / "interface" / "ai_advisor.gui"
+        rendered = render_panel_gui(src_bytes, panel_size)
+        if old.get(target) == rendered:
+            return Status(0, ("当前面板尺寸已是最新。",))
+        _Change(mod_root, {target: old[target]}, {target: rendered}, backup_root=Path(user)).schedule(None)
+        return Status(0, ("已更新游戏内面板尺寸，重启游戏后生效。",))
+    except Refused as exc:
+        return Status(5, (str(exc),))
+    except OSError as exc:
+        return Status(6, (PERMISSION_HINT.format(error=exc),))
+
+
+def inspect(base, user, game, *, panel_size="standard"):
     """(state, detail) with no writes and no process check: choose, blocked, install, update or ready."""
     if game is None or not (Path(game) / GAME_EXE).is_file():
         return "choose", "没有找到游戏目录"
     try:
-        plan, _ = _build("install", base, user, game)
+        plan, _ = _build("install", base, user, game, panel_size=panel_size)
     except Refused as exc:
         return "blocked", str(exc)
     except OSError as exc:

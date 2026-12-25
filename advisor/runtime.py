@@ -13,7 +13,8 @@ import codec_hoi
 import icons
 import modinstall
 import pipe_client
-from .answer import MAX_LINES, MAX_LOCAL_LINES, compact, private_text
+from . import aar, combat_diag, designer, health, novice, opener
+from .answer import MAX_LINES, MAX_LOCAL_LINES, cells_for_panel, compact, private_text
 from .capture import Capture
 from .coach import PRIVATE_REPLY, Coach, _SCOPE
 from .copilot.clausewitz import Block
@@ -79,6 +80,7 @@ STATUS_NEW_GAME = "检测到新的对局，已清空记录"
 CLEAR_COMMAND = "清空对话"
 ALERTS_COMMAND = "紧急提示"
 MORE_COMMAND = "更多提示"
+EXPORT_AAR_COMMANDS = frozenset({"导出复盘", "战后复盘", "导出战后复盘", "导出AAR", "复盘报告"})
 ARMY = "army"
 SINGLE_MARK = b"Launching SINGLEPLAYER-game"
 MULTI_MARK = b"Launching MULTIPLAYER-game"
@@ -728,15 +730,21 @@ def _collect_icons(game_dir):
 
 class Session:
     def __init__(self, client, coach, focus, game_log, clock=time.monotonic, *, auto_alerts=False, llm_first=False,
-                 allow_full_intel=False, on_history=None):
+                 allow_full_intel=False, on_history=None, on_aar=None):
         self.client = client
         self.coach = coach
         self._focus_factory = focus
         self.game_log = Path(game_log)
         self.clock = clock
         self._on_history = on_history
+        self._on_aar = on_aar
         self._hotkey_spec = "ALT+C"
         self._toggle_tip = DEFAULT_TOGGLE_TIP
+        self._panel_size = self._read_panel_size()
+        self._novice_mode = self._read_novice_mode()
+        self.recorder = aar.CampaignRecorder()
+        self._last_facts = {}
+        self._last_combat_details = ()
         self.connected = False
         self.hint = ""
         self.game_dir = None
@@ -834,6 +842,11 @@ class Session:
         self.alerts = Alerts()
         self._nudges = []
         self.campaign_coach.reset()
+        self.recorder.reset()
+        self._last_facts = {}
+        self._last_combat_details = ()
+        self._panel_size = self._read_panel_size()
+        self._novice_mode = self._read_novice_mode()
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
@@ -851,7 +864,44 @@ class Session:
         self._write(KEY_ALERT, "")
         self._write(KEY_ALERT_TIP, self._toggle_tip)
         self._emit_history()
+        self._emit_aar()
         return True
+
+    def _read_panel_size(self):
+        fn = getattr(self.coach.store, "panel_size", None)
+        try:
+            val = fn() if callable(fn) else "standard"
+            return val if val in ("compact", "standard", "large") else "standard"
+        except Exception:
+            return "standard"
+
+    def _read_novice_mode(self):
+        fn = getattr(self.coach.store, "novice_mode_enabled", None)
+        try:
+            return (fn() is True) if callable(fn) else True
+        except Exception:
+            return True
+
+    def _compact(self, lines, max_lines=MAX_LINES):
+        return compact(lines, max_lines=max_lines, max_cells=cells_for_panel(self._panel_size))
+
+    def _aar_markdown(self):
+        f = self._last_facts or {}
+        checklist = self.campaign_coach.summary(f) if f else ()
+        leaks = audit_leaks(f) if f else ()
+        op_sum = ""
+        if f.get("game_year") == 1936:
+            ev = opener.evaluate_opener(self.player, f, novice_mode=self._novice_mode)
+            op_sum = f"1936开局进度：{ev['done']}/{ev['total']}项"
+        return self.recorder.render_markdown(leaks=leaks, checklist=checklist, opener_summary=op_sum)
+
+    def _emit_aar(self):
+        cb = self._on_aar
+        if callable(cb):
+            try:
+                cb(self._aar_markdown() if self.recorder.has_data() else "")
+            except Exception:
+                pass
 
     def _sync_hotkey(self):
         fn = getattr(self.coach.store, "hotkey", None)
@@ -890,6 +940,12 @@ class Session:
         lines = []
         if self.local[0] != "single":
             lines.append(RESTRICTED)
+        try:
+            user_root = self.game_log.parent.parent
+            if health.ironman_enabled(user_root) is True:
+                lines.append("提示：上次开局为铁人模式，铁人下参谋面板会自动隐藏，请开非铁人局。")
+        except Exception:
+            pass
         try:
             profile = self.coach.store.load()
         except Exception:
@@ -987,6 +1043,39 @@ class Session:
             self._clear()
             return
         local, player = self._sync()
+        toggled = novice.toggle_novice_command(question)
+        if toggled is not None:
+            self._drop_frame()
+            self._novice_mode = toggled
+            fn = getattr(self.coach.store, "set_novice_mode", None)
+            if callable(fn):
+                try:
+                    fn(toggled)
+                except Exception:
+                    pass
+            msg = (
+                "已开启新手白话模式：术语附白话解释并提示快捷键"
+                if toggled
+                else "已切换为老手精简模式：减少术语解释和界面提示"
+            )
+            self._push_round(question, self._compact([(ARMY, msg)]), player)
+            return
+        if question in EXPORT_AAR_COMMANDS:
+            self._drop_frame()
+            self.sources = []
+            try:
+                md = self._aar_markdown()
+                path = aar.export_markdown(md, tag=player or self.recorder.tag)
+                self._emit_aar()
+                lines = [
+                    (ARMY, "结论：战后复盘报告已导出为 Markdown"),
+                    (ARMY, f"文件：{path.name}"),
+                    (ARMY, "桌面端「对话记录」页也可随时一键导出"),
+                ]
+            except Exception:
+                lines = [(ARMY, "导出复盘失败，请检查文档目录写入权限")]
+            self._push_round(question, self._compact(lines), player)
+            return
         if question in ("性能", "性能诊断"):
             self._drop_frame()
             self.sources = []
@@ -1004,7 +1093,7 @@ class Session:
             return
         if SOURCE_QUESTION.fullmatch(question):
             self._drop_frame()
-            self._push_round(question, compact(self.sources or NO_SOURCES), player)
+            self._push_round(question, self._compact(self.sources or NO_SOURCES), player)
             return
         report = unicodedata.normalize("NFKC", question).replace("\u2212", "-")
         report = re.sub(r"^(?:本场|这场(?:战斗)?|当前)\s*", "", report)
@@ -1058,6 +1147,15 @@ class Session:
             self._refresh(after_local, after_player)
             return
         self.sources = sources
+        if facts:
+            try:
+                enriched_snap = self._enrich_facts(facts, country, player)
+                self._last_facts = enriched_snap
+                cname = self.atlas.country_name(player) if self.atlas is not None and player else (player or "")
+                route = getattr(self.campaign_coach, "_route", None) or getattr(self.desk.strategy, "goal", None)
+                self.recorder.observe(player, cname, enriched_snap, alerts=self._combined_alerts(), route=route)
+            except Exception:
+                pass
         if facts and self._alert_due(read_at):
             self.anchor = read_at
             self._update_alerts(facts, read_at)
@@ -1078,6 +1176,12 @@ class Session:
 
         if event_question(question) and not LOCAL_COMMAND.search(question):
             return self._event(facts, frame, valid, campaign)
+
+        novice_reply = novice.answer_novice(question)
+        if novice_reply is not None and not LOCAL_COMMAND.search(question):
+            self.desk.change_topic()
+            self.coach.reset()
+            return self._compact(novice_reply[0]), novice_reply[1]
 
         def choose(report):
             if not (country is not None and player and self.supported and local[0] in ("single", "multi")):
@@ -1119,7 +1223,7 @@ class Session:
         if reply is not None:
             self.coach.reset()
             lines, sources = reply
-            return compact(lines), sources
+            return self._compact(lines), sources
         if direct:
             try:
                 direct_lines = diagnose(question, facts)
@@ -1129,7 +1233,35 @@ class Session:
                 if not direct_experience(question):
                     direct_lines = direct_lines[:2]
                 self.coach.remember_reading(question, facts)
-                return compact(direct_lines), [(ARMY, "依据：本机读取的本国数据")]
+                return self._compact(direct_lines), [(ARMY, "依据：本机读取的本国数据")]
+        # Local 1936 opener, 1.20 designer blueprints, and red-bubble diagnostics work offline too.
+        if opener.opener_question(question):
+            enriched = self._enrich_facts(facts, country, player)
+            lines, sources = opener.render_opener(player, enriched, novice_mode=self._novice_mode)
+            self.coach.reset()
+            return self._compact(lines), sources
+        dtopic = designer.designer_topic(question)
+        if dtopic is not None:
+            enriched = self._enrich_facts(facts, country, player)
+            techs = designer.extract_researched_techs(country, player)
+            lines, sources = designer.recommend_template(dtopic, techs, enriched, novice_mode=self._novice_mode)
+            self.coach.reset()
+            return self._compact(lines), sources
+        if combat_diag.red_bubble_question(question):
+            enriched = self._enrich_facts(facts, country, player)
+            obs = None
+            if valid():
+                resolve = getattr(self.focus, "resolve_title", None) or (lambda text: None)
+                try:
+                    obs = observe(frame, question, resolve)
+                except Exception:
+                    obs = None
+            lines, sources = combat_diag.diagnose_red_bubble(
+                question, enriched, combat_details=self._last_combat_details,
+                obs=obs, novice_mode=self._novice_mode,
+            )
+            self.coach.reset()
+            return self._compact(lines), sources
         if self.focus is not None:
             try:
                 lines, sources = self._focus(question, facts, frame, valid, campaign)
@@ -1139,23 +1271,25 @@ class Session:
                 return [(ARMY, FOCUS_UNKNOWN)], []
             if lines:
                 self.coach.reset()
-                return compact(lines), sources
+                return self._compact(lines), sources
         topic = battle_topic(question)
         if topic:
             lines, sources = self._battle(question, facts, frame, player, valid)
             if lines:
                 self.coach.reset()
-                return compact(lines), sources
+                return self._compact(lines), sources
             if topic == "specific":
                 self.coach.reset()
-                return compact(SEE_ALT_LINES), []
+                return self._compact(SEE_ALT_LINES), []
         try:
             local_lines = diagnose(question, facts)
         except Exception:
             local_lines = []
+        if self._novice_mode and local_lines:
+            local_lines = novice.append_ui_hint(local_lines, question, facts)
         if hint:
             self.coach.reset()
-            return compact([hint] + local_lines), [(ARMY, "依据：本局目标与可用的本国读数")]
+            return self._compact([hint] + local_lines), [(ARMY, "依据：本局目标与可用的本国读数")]
         if not campaign():
             return [], []
         enriched = self._enrich_facts(facts, country, player)
@@ -1350,13 +1484,49 @@ class Session:
         leaks = audit_leaks(enriched)
         if leaks:
             enriched["coach_leaks"] = leaks
+        combat_details = ()
+        if self._full_intel_enabled() and self.world_intel is not None:
+            combat_details = tuple(world_data.get("combat_details") or ())
+            if combat_details:
+                self._last_combat_details = combat_details
+        if self._novice_mode:
+            ui_hints = novice.ui_hints_for(question, enriched)
+            if ui_hints:
+                enriched["ui_nav_hints"] = ui_hints
+        if enriched.get("game_year") == 1936 or opener.opener_question(question):
+            op_brief = opener.opener_brief(player, enriched)
+            if op_brief:
+                enriched["opener_checklist"] = op_brief
+        dtopic = designer.designer_topic(question)
+        if dtopic is not None:
+            techs = designer.extract_researched_techs(country, player)
+            bp = designer.designer_brief(question, techs, enriched)
+            if bp:
+                enriched["designer_blueprint"] = bp
+        is_red_q = combat_diag.red_bubble_question(question)
+        if is_red_q or combat_details:
+            cd_brief = combat_diag.combat_brief(enriched, combat_details)
+            if cd_brief:
+                enriched["combat_diag"] = cd_brief
         if not campaign():
             return [], []
         try:
             fallback = [row for row in diagnose(question, facts) if row != _SCOPE]
         except Exception:
             fallback = []
-        fallback = [(ARMY, text) for text in intel] or fallback
+        if is_red_q:
+            fallback, _ = combat_diag.diagnose_red_bubble(
+                question, enriched, combat_details=combat_details, novice_mode=self._novice_mode
+            )
+        elif dtopic is not None:
+            techs = designer.extract_researched_techs(country, player)
+            fallback, _ = designer.recommend_template(dtopic, techs, enriched, novice_mode=self._novice_mode)
+        elif opener.opener_question(question):
+            fallback, _ = opener.render_opener(player, enriched, novice_mode=self._novice_mode)
+        else:
+            fallback = [(ARMY, text) for text in intel] or fallback
+            if self._novice_mode and fallback:
+                fallback = novice.append_ui_hint(fallback, question, enriched)
         self._write(KEY_STATUS, STATUS_ANALYZING)
 
         def _on_progress(partial_lines):
@@ -1619,7 +1789,7 @@ class Session:
             try:
                 from .settings import parse_hotkey
                 hk = parse_hotkey(self._hotkey_spec)
-                capture = self.capture_factory(self.pid, self.exe, hotkey=hk)
+                capture = self.capture_factory(self.pid, self.exe, hotkey=hk, panel_size=self._panel_size)
                 capture.eligible = lambda: self._capture_eligible(local)
                 self.capture = capture.__enter__()
             except TypeError:
@@ -1653,6 +1823,9 @@ class Session:
         if self.desk is not None:
             self.desk.reset()
         self.campaign_coach.reset()
+        self.recorder.reset()
+        self._last_facts = {}
+        self._last_combat_details = ()
         if self.world_intel is not None:
             self.world_intel.reset()
         self.coach.reset()
@@ -1713,6 +1886,9 @@ class Session:
         self.alerts = Alerts()
         self._nudges = []
         self.campaign_coach.reset()
+        self.recorder.reset()
+        self._last_facts = {}
+        self._last_combat_details = ()
         if self.world_intel is not None:
             self.world_intel.reset()
         self._alert_index, self._alert_since = 0, None
@@ -1730,6 +1906,7 @@ class Session:
         self._write(KEY_ALERT_TIP, self._toggle_tip)
         self._auto_probe = None
         self._emit_history()
+        self._emit_aar()
 
     def _clear(self):
         self.performance = Performance()
@@ -2030,18 +2207,28 @@ class Session:
             previous = key
         self.history.insert(0, (asked, rendered))
         del self.history[HISTORY_ROUNDS:]
+        try:
+            key = ""
+            profile = self.coach.store.load()
+            if profile is not None:
+                key = self.coach.store.key(profile) or ""
+            gdate = (self._last_facts or {}).get("game_date") or ""
+            self.recorder.record_round(asked, rendered, game_date=gdate, secret_key=key)
+        except Exception:
+            pass
         self._write_log()
         self._write(KEY_STATUS, STATUS_READY)
         self._emit_history()
+        self._emit_aar()
 
 
-def run(*, stop=None, report=print, on_history=None, auto_follow=False):
+def run(*, stop=None, report=print, on_history=None, on_aar=None, auto_follow=False):
     store = Store()
     coach = Coach(store, send=chat)
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
     client = pipe_client.Client(pipe_client.PipeTransport())
     session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True,
-                      allow_full_intel=True, on_history=on_history)
+                      allow_full_intel=True, on_history=on_history, on_aar=on_aar)
     seen_game = False
     failures = 0
     last_hint = None

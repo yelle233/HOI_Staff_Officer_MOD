@@ -3,16 +3,18 @@
 import contextlib
 import copy
 import ctypes
+import os
 import queue
 import threading
 import time
+import webbrowser
 from ctypes import wintypes as wt
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from advisor import desktop
-from advisor.providers import PRESETS
-from advisor.settings import HOTKEY_OPTIONS
+from advisor.providers import PRESETS, guide_text
+from advisor.settings import HOTKEY_OPTIONS, PANEL_SIZE_LABELS, PANEL_SIZE_OPTIONS
 from advisor.transport import ModelError, chat, loopback
 
 IDD = 101
@@ -21,24 +23,30 @@ IDS = {
     "PRIMARY": 1014, "CHOOSE": 1015, "UNINSTALL": 1016, "MODONLY": 1017, "REINSTALL": 1018, "HOME_HELP": 1022,
     "NAV_HOME": 1020, "NAV_MODELS": 1021, "NAV_CHAT": 1024,
     "AUTO_FOLLOW": 1025, "TRAY_MIN": 1026, "LABEL_HOTKEY": 1027, "HOTKEY": 1028,
+    "NOVICE_MODE": 1031, "LABEL_PANEL_SIZE": 1032, "PANEL_SIZE": 1033, "HEALTH_RECHECK": 1034,
+    "HEALTH_SUMMARY": 1035, "HEALTH_INSTALL": 1036, "HEALTH_PLAYSET": 1037, "HEALTH_IRONMAN": 1038,
+    "HEALTH_MODEL": 1039,
     "STATUS": 1030, "CHAT_LOG": 1200, "CHAT_COPY": 1201, "CHAT_CLEAR": 1202, "CHAT_INFO": 1203,
+    "CHAT_EXPORT": 1204,
     "M_PROVIDER": 1100, "M_MODEL": 1101, "M_KEY": 1102,
     "M_ADDR": 1103, "M_HINT": 1104, "M_ADV": 1105, "M_ENDPOINT": 1106, "M_VISION": 1107, "M_WEB": 1108,
     "M_TEST": 1109, "M_SAVE": 1110, "M_DELETE": 1111, "M_CLEAR": 1112, "M_STATUS": 1113, "M_BACKUP": 1114,
-    "M_VISION_MODEL": 1115, "M_CREDENTIAL": 1116, "LABEL_PROVIDER": 1040, "LABEL_MODEL": 1041, "LABEL_KEY": 1042,
+    "M_VISION_MODEL": 1115, "M_CREDENTIAL": 1116, "M_API_GUIDE": 1119, "LABEL_PROVIDER": 1040, "LABEL_MODEL": 1041, "LABEL_KEY": 1042,
     "LABEL_ADDR": 1043, "LABEL_ENDPOINT": 1044, "LABEL_BACKUP": 1045, "LABEL_VISION": 1046,
     "MANAGE": 1019, "ACTIVE": 1023, "PRIVACY": 1117, "M_FULL_INTEL": 1118,
 }
 SECONDARY_IDS = (1015, 1016, 1017, 1018)
-HOME_IDS = (1010, 1011, 1012, 1013, 1014, 1019, *SECONDARY_IDS, 1022, 1025, 1026, 1027, 1028, 1030)
-CHAT_IDS = (1200, 1201, 1202, 1203)
+HEALTH_IDS = (1035, 1036, 1037, 1038, 1039)
+HOME_IDS = (1010, 1011, 1012, 1013, 1014, 1019, *SECONDARY_IDS, 1022, 1025, 1026, 1027, 1028,
+            1031, 1032, 1033, 1034, *HEALTH_IDS, 1030)
+CHAT_IDS = (1200, 1201, 1202, 1203, 1204)
 STATIC_ENDPOINT_IDS = (1043, 1103)
 EDIT_ENDPOINT_IDS = (1044, 1106)
 ADVANCED_IDS = (1045, 1114, 1046, 1115, 1107, 1108, 1118, 1111, 1112)
-MODEL_IDS = (1040, 1041, 1042, 1100, 1101, 1102, 1104, 1105, 1109, 1110, 1113, 1116, 1023, 1117,
+MODEL_IDS = (1040, 1041, 1042, 1100, 1101, 1102, 1104, 1105, 1109, 1110, 1113, 1116, 1119, 1023, 1117,
              *STATIC_ENDPOINT_IDS, *EDIT_ENDPOINT_IDS, *ADVANCED_IDS)
 EDIT_TEXT_IDS = (1102, 1114, 1115)
-INPUT_IDS = (1100, 1101, 1102, 1105, 1106, 1107, 1108, 1118, 1109, 1110, 1111, 1112, 1114, 1115)
+INPUT_IDS = (1100, 1101, 1102, 1105, 1106, 1107, 1108, 1118, 1109, 1110, 1111, 1112, 1114, 1115, 1119)
 NO_GAME_UNINSTALL = "已处理模组文件，未找到游戏目录，未卸载插件。"
 UNSAVED = "设置已修改，尚未保存。"
 SWITCH_PENDING = "正在编辑，尚未切换。"
@@ -54,13 +62,19 @@ ERROR_ALREADY_EXISTS = 183
 MUTEX = "Local\\HOI4StaffOfficer.Dashboard"
 # COLORREF values: 0x00BBGGRR
 PAPER, FOREST, BRASS, INK = 0xECF4F7, 0x313826, 0x618FB4, 0x2C3523
+LAMP_GREEN, LAMP_YELLOW, LAMP_RED = 0x00386B1E, 0x00006BB3, 0x001823B4
+LAMP_COLORS = {"green": LAMP_GREEN, "yellow": LAMP_YELLOW, "red": LAMP_RED}
+LAMP_BADGES = {"green": "●", "yellow": "▲", "red": "✖"}
 WM_INITDIALOG, WM_COMMAND, WM_TIMER, WM_CLOSE, WM_SIZE = 0x0110, 0x0111, 0x0113, 0x0010, 0x0005
 WM_TRAY = 0x8001
 WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
 SIZE_MINIMIZED = 1
 NIM_ADD, NIM_DELETE = 0, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
-WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_SETFONT = 0x0136, 0x0138, 0x0030
+WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_SETFONT, WM_GETFONT = 0x0136, 0x0138, 0x0030, 0x0031
+WS_CHILD, WS_VISIBLE, WS_TABSTOP, WS_VSCROLL = 0x40000000, 0x10000000, 0x00010000, 0x00200000
+BS_AUTOCHECKBOX, CBS_DROPDOWNLIST, CBS_HASSTRINGS = 0x0003, 0x0003, 0x0200
+SWP_NOMOVE, SWP_NOZORDER = 0x0002, 0x0004
 CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL, CB_GETCURSEL = 0x014B, 0x0143, 0x014E, 0x0147
 CB_LIMITTEXT = 0x0141
 BM_GETCHECK, BM_SETCHECK, EM_SETLIMITTEXT = 0x00F0, 0x00F1, 0x00C5
@@ -90,9 +104,9 @@ def _thread(task):
     threading.Thread(target=task, daemon=True).start()
 
 
-def _runtime_target(stop, report, on_history=None):
+def _runtime_target(stop, report, on_history=None, on_aar=None):
     from advisor import runtime
-    return runtime.run(stop=stop, report=report, on_history=on_history, auto_follow=True)
+    return runtime.run(stop=stop, report=report, on_history=on_history, on_aar=on_aar, auto_follow=True)
 
 
 def _is_local(endpoint):
@@ -170,6 +184,8 @@ class Dashboard:
         self.last_hint = ""
         self.error = ""
         self.chat_text = ""
+        self.aar_markdown = ""
+        self.health_colors = {}
         self.manual_stopped = False
         self._last_follow_poll = None
         self.active = None
@@ -178,8 +194,21 @@ class Dashboard:
         self.auto_follow = self._read_pref("auto_follow_enabled", True)
         self.minimize_to_tray = self._read_pref("minimize_to_tray_enabled", True)
         self.hotkey = self._read_pref("hotkey", "ALT+C")
+        self.novice_mode = self._read_pref("novice_mode_enabled", True)
+        self.panel_size = self._read_panel_size()
         self._load_active()
         self.page = desktop.ModelPage(store)
+
+    def _read_panel_size(self):
+        fn = getattr(self.store, "panel_size", None)
+        if callable(fn):
+            try:
+                val = fn()
+                if isinstance(val, str) and val in PANEL_SIZE_OPTIONS:
+                    return val
+            except Exception:
+                pass
+        return "standard"
 
     def _read_pref(self, name, default):
         fn = getattr(self.store, name, None)
@@ -201,11 +230,16 @@ class Dashboard:
             self.c.combo_add(IDS["M_PROVIDER"], PRESETS[name].label)
         for hk in HOTKEY_OPTIONS:
             self.c.combo_add(IDS["HOTKEY"], hk)
+        for ps in PANEL_SIZE_OPTIONS:
+            self.c.combo_add(IDS["PANEL_SIZE"], PANEL_SIZE_LABELS[ps])
         with self._quiet():
             self.c.set_check(IDS["AUTO_FOLLOW"], self.auto_follow)
             self.c.set_check(IDS["TRAY_MIN"], self.minimize_to_tray)
+            self.c.set_check(IDS["NOVICE_MODE"], self.novice_mode)
             self.c.combo_select(IDS["HOTKEY"], list(HOTKEY_OPTIONS).index(self.hotkey) if self.hotkey in HOTKEY_OPTIONS else 0)
+            self.c.combo_select(IDS["PANEL_SIZE"], list(PANEL_SIZE_OPTIONS).index(self.panel_size) if self.panel_size in PANEL_SIZE_OPTIONS else 1)
             self.c.set_text(IDS["CHAT_LOG"], self.chat_text or "暂无对话记录。启动参谋并在游戏内提问后，这里会实时同步完整回复。")
+            self.c.set_text(IDS["HEALTH_SUMMARY"], "开局体检：检测中……")
         self.show("models" if models else "home")
         self.fill_model()
         if self.page.status:
@@ -335,6 +369,10 @@ class Dashboard:
             IDS["AUTO_FOLLOW"]: idle,
             IDS["TRAY_MIN"]: idle,
             IDS["HOTKEY"]: idle,
+            IDS["NOVICE_MODE"]: idle,
+            IDS["PANEL_SIZE"]: idle,
+            IDS["HEALTH_RECHECK"]: idle,
+            IDS["CHAT_EXPORT"]: idle,
         }
         desired.update({item: idle for item in INPUT_IDS})
         for item, value in desired.items():
@@ -379,6 +417,8 @@ class Dashboard:
             elif kind == "history":
                 self.chat_text = text or ""
                 self.c.set_text(IDS["CHAT_LOG"], self.chat_text or "暂无对话记录。启动参谋并在游戏内提问后，这里会实时同步完整回复。")
+            elif kind == "aar":
+                self.aar_markdown = text or ""
             elif kind == "error":
                 self.error = text
                 self.set_status(text)
@@ -420,6 +460,7 @@ class Dashboard:
             else:
                 self.installation = desktop.Installation("blocked", value)
                 self.set_status(value)
+            self.refresh_health()
         elif label == "install":
             action, self.pending = self.pending, None
             self.detect(result_message=_install_message(action, value) if ok else desktop.ERROR_TEXT)
@@ -435,6 +476,7 @@ class Dashboard:
                     self.page = desktop.ModelPage(self.store, page.provider)
                     self._load_active()
                     self.fill_model()
+                    self.refresh_health()
         self._lock()
 
     # ---- controls and commands
@@ -466,10 +508,18 @@ class Dashboard:
             return self._toggle_auto_follow()
         if item == IDS["TRAY_MIN"] and code == BN_CLICKED:
             return self._toggle_tray()
+        if item == IDS["NOVICE_MODE"] and code == BN_CLICKED:
+            return self._toggle_novice_mode()
         if item == IDS["HOTKEY"] and code == CBN_SELCHANGE:
             return self._change_hotkey(self.c.combo_index(IDS["HOTKEY"]))
+        if item == IDS["PANEL_SIZE"] and code == CBN_SELCHANGE:
+            return self._change_panel_size(self.c.combo_index(IDS["PANEL_SIZE"]))
+        if item == IDS["HEALTH_RECHECK"] and code == BN_CLICKED:
+            return self.detect()
         if item == IDS["CHAT_COPY"] and code == BN_CLICKED:
             return self.copy_chat()
+        if item == IDS["CHAT_EXPORT"] and code == BN_CLICKED:
+            return self.export_aar()
         if item == IDS["CHAT_CLEAR"] and code == BN_CLICKED:
             return self.clear_chat()
         if self.view == "home" and item in SECONDARY_IDS and not self.c.is_checked(IDS["MANAGE"]):
@@ -494,7 +544,7 @@ class Dashboard:
             IDS["UNINSTALL"]: self.confirm_uninstall, IDS["MODONLY"]: self.mod_only,
             IDS["REINSTALL"]: self.reinstall, IDS["M_TEST"]: self.test_model,
             IDS["M_SAVE"]: self.save_model, IDS["M_DELETE"]: self.confirm_delete,
-            IDS["M_CLEAR"]: self.confirm_clear,
+            IDS["M_CLEAR"]: self.confirm_clear, IDS["M_API_GUIDE"]: self.open_api_guide,
         }
         if item in handlers:
             handlers[item]()
@@ -547,19 +597,20 @@ class Dashboard:
 
     def detect(self, result_message=None):
         selected = self.game
+        panel_size = self.panel_size
 
         def task():
             user, game = desktop.locate(selected)
-            return user, game, desktop.inspect_install(self.base, user, game), result_message
+            return user, game, desktop.inspect_install(self.base, user, game, panel_size=panel_size), result_message
         return self._run("detect", task)
 
     def manage(self, action):
         if self.runner.running or self.user is None or self.busy is not None:
             return False
         self.pending = action
-        base, user, game = self.base, self.user, self.game
+        base, user, game, panel_size = self.base, self.user, self.game, self.panel_size
         text = "正在卸载……" if action == "uninstall" else "正在写入文件……"
-        return self._run("install", lambda: desktop.manage(action, base, user, game), text)
+        return self._run("install", lambda: desktop.manage(action, base, user, game, panel_size=panel_size), text)
 
     def choose_folder(self):
         if self.busy is not None or self.closing or self.runner.running:
@@ -627,6 +678,98 @@ class Dashboard:
                 self.set_status(ERROR_STATUS)
                 return
         self.set_status(f"呼出快捷键已设为 {spec}（重启参谋生效）。")
+
+    def _toggle_novice_mode(self):
+        self.novice_mode = bool(self.c.is_checked(IDS["NOVICE_MODE"]))
+        fn = getattr(self.store, "set_novice_mode", None)
+        if callable(fn):
+            try:
+                fn(self.novice_mode)
+            except Exception:
+                self.set_status(ERROR_STATUS)
+                return
+        self.set_status(
+            "已开启新手白话模式（白话解释术语+界面导航）。"
+            if self.novice_mode
+            else "已切换为老手精简模式。"
+        )
+
+    def _change_panel_size(self, index):
+        if index < 0 or index >= len(PANEL_SIZE_OPTIONS):
+            return
+        spec = PANEL_SIZE_OPTIONS[index]
+        self.panel_size = spec
+        fn = getattr(self.store, "set_panel_size", None)
+        if callable(fn):
+            try:
+                fn(spec)
+            except Exception:
+                self.set_status(ERROR_STATUS)
+                return
+        if self.user is not None:
+            try:
+                status = desktop.apply_panel_size(self.base, self.user, spec)
+                msg = status.lines[0] if status.lines else f"面板尺寸已设为 {PANEL_SIZE_LABELS[spec]}。"
+                self.set_status(msg)
+                return
+            except Exception:
+                pass
+        self.set_status(f"面板尺寸已设为 {PANEL_SIZE_LABELS[spec]}（安装/更新模组后生效）。")
+
+    def refresh_health(self):
+        report = desktop.health_check(
+            self.base, self.user, self.game, self.installation,
+            self.active, self.unreadable, store=self.store,
+            running=self.runner.running, panel_size=self.panel_size,
+        )
+        mapping = {
+            "install": IDS["HEALTH_INSTALL"],
+            "playset": IDS["HEALTH_PLAYSET"],
+            "ironman": IDS["HEALTH_IRONMAN"],
+            "model": IDS["HEALTH_MODEL"],
+        }
+        overall = "red" if report["counts"]["red"] else ("yellow" if report["counts"]["yellow"] else "green")
+        self.health_colors = {IDS["HEALTH_SUMMARY"]: overall}
+        self._set(IDS["HEALTH_SUMMARY"], report["summary"])
+        for item in report["items"]:
+            cid = mapping.get(item.key)
+            if cid is None:
+                continue
+            self.health_colors[cid] = item.level
+            badge = LAMP_BADGES.get(item.level, "·")
+            line = f"{badge} {item.label}：{item.detail}"
+            self._set(cid, line)
+        repainter = getattr(self.c, "invalidate", None)
+        if callable(repainter):
+            for cid in HEALTH_IDS:
+                repainter(cid)
+
+    def open_api_guide(self):
+        provider = self.page.provider
+        preset = PRESETS.get(provider) or PRESETS["custom"]
+        msg = guide_text(provider)
+        if preset.console_url:
+            if self.c.ask(msg + "\n\n是否用默认浏览器打开官方页面？", default_no=True):
+                try:
+                    webbrowser.open(preset.console_url)
+                except Exception:
+                    pass
+        else:
+            self.c.info(msg)
+
+    def export_aar(self):
+        if not self.aar_markdown and not self.chat_text:
+            self.c.set_text(IDS["CHAT_INFO"], "当前暂无可导出的对话或对局记录。")
+            return
+        try:
+            dest = desktop.export_aar(self.aar_markdown, self.chat_text)
+        except Exception:
+            self.c.set_text(IDS["CHAT_INFO"], "导出复盘失败，请检查文档目录写入权限。")
+            return
+        self.c.set_text(IDS["CHAT_INFO"], f"已导出：{dest.name}（位于 文档\\HOI4StaffOfficer_Reports）")
+        opener_fn = getattr(self.c, "open_folder", None)
+        if callable(opener_fn):
+            opener_fn(dest.parent)
 
     def copy_chat(self):
         if not self.chat_text:
@@ -756,6 +899,18 @@ class _Win32Controls:
     def end(self):
         self.api.EndDialog(self.hwnd, 0)
 
+    def invalidate(self, item):
+        hwnd = self.api.GetDlgItem(self.hwnd, item)
+        if hwnd:
+            self.api.InvalidateRect(hwnd, None, True)
+
+    def open_folder(self, path):
+        try:
+            if os.name == "nt":
+                os.startfile(str(path))
+        except Exception:
+            pass
+
     def copy_text(self, text):
         try:
             u = self.api.user32
@@ -834,6 +989,19 @@ class _Api:
                                         wt.UINT, wt.WPARAM, wt.LPARAM)
         self.ShowWindow = bind(user32, "ShowWindow", wt.BOOL, wt.HWND, ctypes.c_int)
         self.EnableWindow = bind(user32, "EnableWindow", wt.BOOL, wt.HWND, wt.BOOL)
+        self.InvalidateRect = bind(user32, "InvalidateRect", wt.BOOL, wt.HWND, ctypes.c_void_p, wt.BOOL)
+        self.CreateWindowExW = bind(
+            user32, "CreateWindowExW", wt.HWND, wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, ctypes.c_void_p
+        )
+        self.MapDialogRect = bind(user32, "MapDialogRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+        self.SetWindowPos = bind(user32, "SetWindowPos", wt.BOOL, wt.HWND, wt.HWND,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
+        self.MoveWindow = bind(user32, "MoveWindow", wt.BOOL, wt.HWND,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.BOOL)
+        self.GetWindowRect = bind(user32, "GetWindowRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+        self.GetClientRect = bind(user32, "GetClientRect", wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+        self.SendMessageW = bind(user32, "SendMessageW", ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
         self.SetTimer = bind(user32, "SetTimer", ctypes.c_size_t, wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p)
         self.KillTimer = bind(user32, "KillTimer", wt.BOOL, wt.HWND, ctypes.c_size_t)
         self.MessageBoxW = bind(user32, "MessageBoxW", ctypes.c_int, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT)
@@ -1015,6 +1183,12 @@ def _dlgproc(hwnd, msg, wp, lp):
             if item == IDS["BRASS"]:
                 session.api.SetBkColor(wp, BRASS)
                 return session.brush(BRASS) or 0
+            if session.dashboard is not None and item in HEALTH_IDS:
+                level = session.dashboard.health_colors.get(item)
+                color = LAMP_COLORS.get(level, INK)
+                session.api.SetTextColor(wp, color)
+                session.api.SetBkColor(wp, PAPER)
+                return session.brush(PAPER) or 0
             session.api.SetTextColor(wp, INK)
             session.api.SetBkColor(wp, PAPER)
             return session.brush(PAPER) or 0
@@ -1031,10 +1205,65 @@ def _dlgproc(hwnd, msg, wp, lp):
         return 1
 
 
+def _dlu_rect(api, hwnd, x, y, w, h):
+    rect = wt.RECT(x, y, x + w, y + h)
+    api.MapDialogRect(hwnd, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def _move_dlu(api, hwnd, item, x, y, w, h):
+    ctrl = api.GetDlgItem(hwnd, item)
+    if ctrl:
+        px, py, pw, ph = _dlu_rect(api, hwnd, x, y, w, h)
+        api.MoveWindow(ctrl, px, py, pw, ph, True)
+
+
+def _create_extra_controls(api, hwnd, hfont):
+    """Expand the dialog vertically and create controls for the 5 beginner upgrades."""
+    wrect, crect = wt.RECT(), wt.RECT()
+    api.GetWindowRect(hwnd, ctypes.byref(wrect))
+    api.GetClientRect(hwnd, ctypes.byref(crect))
+    border_w = (wrect.right - wrect.left) - crect.right
+    border_h = (wrect.bottom - wrect.top) - crect.bottom
+    _, _, target_cw, target_ch = _dlu_rect(api, hwnd, 0, 0, 360, 348)
+    api.SetWindowPos(hwnd, None, 0, 0, target_cw + border_w, target_ch + border_h, SWP_NOMOVE | SWP_NOZORDER)
+
+    # Reflow existing controls to make clean room for health lamps & buttons.
+    _move_dlu(api, hwnd, IDS["STATUS"], 16, 312, 328, 28)
+    _move_dlu(api, hwnd, IDS["CHAT_LOG"], 16, 55, 328, 232)
+    _move_dlu(api, hwnd, IDS["CHAT_COPY"], 16, 294, 64, 18)
+    _move_dlu(api, hwnd, IDS["CHAT_CLEAR"], 164, 294, 64, 18)
+    _move_dlu(api, hwnd, IDS["CHAT_INFO"], 16, 316, 328, 22)
+    _move_dlu(api, hwnd, IDS["M_SAVE"], 16, 159, 86, 18)
+    _move_dlu(api, hwnd, IDS["M_TEST"], 108, 159, 68, 18)
+    _move_dlu(api, hwnd, IDS["M_ADV"], 268, 163, 76, 12)
+
+    specs = (
+        ("Button", "新手白话模式", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 16, 226, 98, 11, IDS["NOVICE_MODE"]),
+        ("Static", "面板尺寸", WS_CHILD | WS_VISIBLE, 120, 227, 44, 11, IDS["LABEL_PANEL_SIZE"]),
+        ("ComboBox", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS, 166, 224, 108, 64, IDS["PANEL_SIZE"]),
+        ("Button", "重新体检", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 280, 223, 64, 15, IDS["HEALTH_RECHECK"]),
+        ("Static", "开局体检：检测中……", WS_CHILD | WS_VISIBLE, 16, 244, 328, 12, IDS["HEALTH_SUMMARY"]),
+        ("Static", "· 插件模组：检测中……", WS_CHILD | WS_VISIBLE, 16, 258, 328, 12, IDS["HEALTH_INSTALL"]),
+        ("Static", "· 播放集：检测中……", WS_CHILD | WS_VISIBLE, 16, 271, 328, 12, IDS["HEALTH_PLAYSET"]),
+        ("Static", "· 铁人模式：检测中……", WS_CHILD | WS_VISIBLE, 16, 284, 328, 12, IDS["HEALTH_IRONMAN"]),
+        ("Static", "· AI 模型：检测中……", WS_CHILD | WS_VISIBLE, 16, 297, 328, 12, IDS["HEALTH_MODEL"]),
+        ("Button", "导出复盘", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 86, 294, 72, 18, IDS["CHAT_EXPORT"]),
+        ("Button", "获取密钥引导", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 182, 159, 78, 18, IDS["M_API_GUIDE"]),
+    )
+    for cls, title, style, x, y, w, h, cid in specs:
+        px, py, pw, ph = _dlu_rect(api, hwnd, x, y, w, h)
+        child = api.CreateWindowExW(0, cls, title, style, px, py, pw, ph, hwnd, ctypes.c_void_p(cid), None, None)
+        if child and hfont:
+            api.SendMessageW(child, WM_SETFONT, hfont, 1)
+
+
 def _init(session, hwnd):
     api = session.api
     session.hwnd = hwnd
     session.controls = _Win32Controls(api, hwnd)
+    dlg_font = api.SendMessageW(hwnd, WM_GETFONT, 0, 0)
+    _create_extra_controls(api, hwnd, dlg_font)
     session.font = api.CreateFontW(-22, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
     api.SendDlgItemMessageW(hwnd, IDS["HEADER"], WM_SETFONT, session.font, 1)
     for item, limit in LIMITS.items():

@@ -13,6 +13,11 @@ ICONS = {
 MAX_LINES = 12
 MAX_LOCAL_LINES = 4
 MAX_CELLS = 44
+PANEL_CELLS = {"compact": 38, "standard": 44, "large": 58}
+
+
+def cells_for_panel(panel_size: str) -> int:
+    return PANEL_CELLS.get(panel_size, MAX_CELLS)
 _FLAG = re.compile(r"flag:[A-Z][A-Z0-9]{2}")
 _MARKUP = '$[]§£@"\\'
 _PATH = re.compile(r"(?<![a-z])[a-z]:[\\/]|\\\\|(?<!:)//|/(?:home|users)/|~/|(?<!\S)/\S", re.I | re.ASCII)
@@ -59,11 +64,11 @@ def clean(text: str) -> str:
     return "".join(c for c in text if c.isprintable() and c not in _MARKUP).strip()
 
 
-def _break_at(text):
+def _break_at(text, max_cells: int = MAX_CELLS):
     used = 0
     for index, char in enumerate(text):
         used += _cells(char)
-        if used > MAX_CELLS:
+        if used > max_cells:
             # A wrap or the four-line cut mustn't split a quantity from its unit: 35%, 12个师.
             for token in _QUANTITY.finditer(text[:index + 24]):
                 if 0 < token.start() < index < token.end():
@@ -72,7 +77,8 @@ def _break_at(text):
     return len(text)
 
 
-def compact(lines: list[tuple[str, str]], max_lines: int = MAX_LINES) -> list[tuple[str, str]]:
+def compact(lines: list[tuple[str, str]], max_lines: int = MAX_LINES,
+            max_cells: int = MAX_CELLS) -> list[tuple[str, str]]:
     """Local lines may use a syntactically valid flag. Model flags are checked separately."""
     result = []
     for icon, text in lines:
@@ -80,7 +86,7 @@ def compact(lines: list[tuple[str, str]], max_lines: int = MAX_LINES) -> list[tu
             icon = "army"
         text = clean(text)
         while text:
-            end = _break_at(text)
+            end = _break_at(text, max_cells=max_cells)
             result.append((icon, text[:end].rstrip()))
             if len(result) == max_lines:
                 return result
@@ -264,7 +270,8 @@ _WORLD_INTEL_FIELDS = (
 )
 _LOCAL_DETAIL_FIELDS = ("equipment_stock", "mil_lines", "naval_lines", "local_intel", "construction_queue",
                         "active_research", "army_composition", "navy_composition", "occupation_summary",
-                        "diplomacy_status", "playbook_120", "campaign_plan", "coach_leaks") + _WORLD_INTEL_FIELDS
+                        "diplomacy_status", "playbook_120", "campaign_plan", "coach_leaks",
+                        "ui_nav_hints", "designer_blueprint", "combat_diag", "opener_checklist") + _WORLD_INTEL_FIELDS
 
 
 def _world_numbers(selected):

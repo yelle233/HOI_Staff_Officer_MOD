@@ -28,6 +28,20 @@ HOTKEY_OPTIONS = (
     "ALT+C", "ALT+Q", "ALT+A", "ALT+X", "ALT+V", "ALT+Z",
     "F8", "F9", "F10", "F11", "CTRL+ALT+C", "SHIFT+F9",
 )
+PANEL_SIZE_OPTIONS = ("compact", "standard", "large")
+PANEL_SIZE_LABELS = {
+    "compact": "紧凑 (380×456 · 小屏)",
+    "standard": "标准 (420×506 · 默认)",
+    "large": "宽大 (540×640 · 2K/4K)",
+}
+
+
+def _normalize_panel_size(value) -> str:
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in PANEL_SIZE_OPTIONS:
+            return low
+    return "standard"
 _HOTKEY_VK = {
     "C": 0x43, "Q": 0x51, "A": 0x41, "X": 0x58, "V": 0x56, "Z": 0x5A,
     "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A,
@@ -198,12 +212,17 @@ def _bool_default_on(data, key):
 
 def _prefs(data):
     if not isinstance(data, dict):
-        return {"full_intel": True, "hotkey": "ALT+C", "auto_follow": True, "minimize_to_tray": True}
+        return {
+            "full_intel": True, "hotkey": "ALT+C", "auto_follow": True,
+            "minimize_to_tray": True, "novice_mode": True, "panel_size": "standard",
+        }
     return {
         "full_intel": _full_intel(data),
         "hotkey": _normalize_hotkey(data.get("hotkey")),
         "auto_follow": _bool_default_on(data, "auto_follow"),
         "minimize_to_tray": _bool_default_on(data, "minimize_to_tray"),
+        "novice_mode": _bool_default_on(data, "novice_mode"),
+        "panel_size": _normalize_panel_size(data.get("panel_size")),
     }
 
 
@@ -279,17 +298,20 @@ class Store:
         profile, credential, web, vision = entry
         return asdict(profile) | {"credential": credential, "web": web} | ({"vision": vision} if vision else {})
 
-    def _commit(self, active, others, full_intel=None, *, hotkey=None, auto_follow=None, minimize_to_tray=None):
+    def _commit(self, active, others, full_intel=None, *, hotkey=None, auto_follow=None,
+                minimize_to_tray=None, novice_mode=None, panel_size=None):
         """Atomically replace the settings file. Credentials are never written here."""
         cur = self._read_all_prefs()[2]
         fi = cur["full_intel"] if full_intel is None else bool(full_intel)
         hk = cur["hotkey"] if hotkey is None else _normalize_hotkey(hotkey)
         af = cur["auto_follow"] if auto_follow is None else bool(auto_follow)
         mt = cur["minimize_to_tray"] if minimize_to_tray is None else bool(minimize_to_tray)
+        nm = cur["novice_mode"] if novice_mode is None else bool(novice_mode)
+        ps = cur["panel_size"] if panel_size is None else _normalize_panel_size(panel_size)
         data = self._record(active) if active else {}
         if others:
             data["others"] = {name: self._record(entry) for name, entry in others.items()}
-        has_custom_prefs = (not fi) or (hk != "ALT+C") or (not af) or (not mt)
+        has_custom_prefs = (not fi) or (hk != "ALT+C") or (not af) or (not mt) or (not nm) or (ps != "standard")
         if data:
             data["full_intel"] = fi
             if hk != "ALT+C":
@@ -298,6 +320,10 @@ class Store:
                 data["auto_follow"] = False
             if not mt:
                 data["minimize_to_tray"] = False
+            if not nm:
+                data["novice_mode"] = False
+            if ps != "standard":
+                data["panel_size"] = ps
         elif has_custom_prefs:
             if not fi:
                 data["full_intel"] = False
@@ -307,6 +333,10 @@ class Store:
                 data["auto_follow"] = False
             if not mt:
                 data["minimize_to_tray"] = False
+            if not nm:
+                data["novice_mode"] = False
+            if ps != "standard":
+                data["panel_size"] = ps
         if not data:
             self.path.unlink(missing_ok=True)
             return
@@ -404,6 +434,26 @@ class Store:
             active, others, _ = self._read_all_prefs()
             self._commit(active, others, minimize_to_tray=enabled)
 
+    def novice_mode_enabled(self) -> bool:
+        return self._read_all_prefs()[2]["novice_mode"]
+
+    def set_novice_mode(self, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all_prefs()
+            self._commit(active, others, novice_mode=enabled)
+
+    def panel_size(self) -> str:
+        return self._read_all_prefs()[2]["panel_size"]
+
+    def set_panel_size(self, size: str) -> None:
+        if not isinstance(size, str) or size.strip().lower() not in PANEL_SIZE_OPTIONS:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all_prefs()
+            self._commit(active, others, panel_size=size.strip().lower())
+
     def key(self, profile: Profile) -> str:
         """The public lookup is active-only: an inactive provider's secret is never returned."""
         active = self._state()[0]
@@ -434,7 +484,8 @@ class Store:
         send(profile, _resolve(self, profile, key, remembered=True), [{"role": "user", "content": "Reply OK."}])
 
     def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False,
-             full_intel=None, hotkey=None, auto_follow=None, minimize_to_tray=None) -> None:
+             full_intel=None, hotkey=None, auto_follow=None, minimize_to_tray=None,
+             novice_mode=None, panel_size=None) -> None:
         profile = normalize(profile)
         with self._LOCK:
             resolved = _resolve(self, profile, key, remembered=True)
@@ -442,6 +493,8 @@ class Store:
                     or (full_intel is not None and type(full_intel) is not bool)
                     or (auto_follow is not None and type(auto_follow) is not bool)
                     or (minimize_to_tray is not None and type(minimize_to_tray) is not bool)
+                    or (novice_mode is not None and type(novice_mode) is not bool)
+                    or (panel_size is not None and (not isinstance(panel_size, str) or panel_size.strip().lower() not in PANEL_SIZE_OPTIONS))
                     or (hotkey is not None and (not isinstance(hotkey, str) or hotkey.strip().upper() not in HOTKEY_OPTIONS))):
                 raise ModelError("config")
             vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
@@ -458,7 +511,8 @@ class Store:
             entry = (profile, bool(resolved), web, vision)
             self._transact(operations, lambda: self._commit(
                 entry, others, full_intel=full_intel, hotkey=hotkey,
-                auto_follow=auto_follow, minimize_to_tray=minimize_to_tray))
+                auto_follow=auto_follow, minimize_to_tray=minimize_to_tray,
+                novice_mode=novice_mode, panel_size=panel_size))
 
     def remove(self, provider) -> None:
         with self._LOCK:
@@ -477,7 +531,8 @@ class Store:
             entries = ([active] if active else []) + list(others.values())
             operations = [(_target(entry[0]), None) for entry in entries if entry[1]]
             self._transact(operations, lambda: self._commit(
-                None, {}, full_intel=True, hotkey="ALT+C", auto_follow=True, minimize_to_tray=True))
+                None, {}, full_intel=True, hotkey="ALT+C", auto_follow=True,
+                minimize_to_tray=True, novice_mode=True, panel_size="standard"))
 
 
 class _SetupServer(ThreadingHTTPServer):
@@ -556,11 +611,23 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/load":
             current, vision = store.load(), store.vision()
             prefs = store._read_all_prefs()[2]
+            provider_guides = {
+                pid: {
+                    "label": p.label,
+                    "endpoint": p.endpoint,
+                    "console_url": p.console_url,
+                    "guide_steps": p.guide_steps,
+                }
+                for pid, p in PRESETS.items()
+            }
             return {"profile": asdict(current) if current else None,
                     "vision": {"endpoint": vision.endpoint, "model": vision.model} if vision else None,
                     "web": store.web_enabled(), "full_intel": prefs["full_intel"],
                     "hotkey": prefs["hotkey"], "auto_follow": prefs["auto_follow"],
                     "minimize_to_tray": prefs["minimize_to_tray"],
+                    "novice_mode": prefs["novice_mode"], "panel_size": prefs["panel_size"],
+                    "panel_sizes": [{"id": k, "label": PANEL_SIZE_LABELS[k]} for k in PANEL_SIZE_OPTIONS],
+                    "provider_guides": provider_guides,
                     "hotkeys": list(HOTKEY_OPTIONS), "catalog": catalog()}
         if self.path == "/clear":
             store.clear()
@@ -583,10 +650,13 @@ class _Handler(BaseHTTPRequestHandler):
             hotkey = data["hotkey"] if "hotkey" in data else None
             auto_follow = data["auto_follow"] if "auto_follow" in data else None
             minimize_to_tray = data["minimize_to_tray"] if "minimize_to_tray" in data else None
+            novice_mode = data["novice_mode"] if "novice_mode" in data else None
+            panel_size = data["panel_size"] if "panel_size" in data else None
             store.save(profile, key, vision_model=data.get("vision_model", ""),
                        approved_endpoint=data.get("approved_endpoint", ""), web=data.get("web", False),
                        full_intel=full_intel, hotkey=hotkey, auto_follow=auto_follow,
-                       minimize_to_tray=minimize_to_tray)
+                       minimize_to_tray=minimize_to_tray, novice_mode=novice_mode,
+                       panel_size=panel_size)
         else:
             raise ModelError("config")
         return {}

@@ -115,6 +115,11 @@
           <label for="endpoint">接口地址 <span>OpenAI 兼容</span></label>
           <input id="endpoint" type="url" required maxlength="2048" placeholder="https://…/v1" spellcheck="false">
           <p class="hint">可粘贴完整的 /chat/completions 地址。仅本机回环 IP 可用 HTTP。</p>
+          <div id="api-guide" class="hint" style="margin-top:8px;padding:8px 10px;background:#f4ecd2;border-left:3px solid #b29455;">
+            <strong id="api-guide-title">密钥获取引导</strong>
+            <div id="api-guide-steps" style="white-space:pre-line;margin-top:4px;"></div>
+            <a id="api-guide-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;color:#2b4b3d;margin-top:4px;">打开官方控制台 ↗</a>
+          </div>
           <label for="key">API 密钥</label>
           <input id="key" type="password" maxlength="1280" autocomplete="new-password" placeholder="输入服务商提供的密钥">
           <p class="hint">地址不变时留空沿用原密钥。本机模型可不填。</p>
@@ -135,6 +140,9 @@
             <ul id="sources"></ul>
             <label class="check"><input id="full-intel-on" type="checkbox" checked><span>允许分析游戏内获取不到的数据（全国家/地区/海峡/全局机制）</span></label>
             <p class="hint">默认开启，适合新手单人局学习与排错。开启后参谋可读取全图国家、地区、海峡控制、战况、空军、补给与装备模板；联机对局请先征得房主同意或关闭此项。</p>
+            <label class="check"><input id="novice-mode-on" type="checkbox" checked><span>新手白话模式（白话解释术语并附带界面点击导航）</span></label>
+            <label for="panel-size">游戏内面板尺寸档位</label>
+            <select id="panel-size"></select>
             <label for="hotkey">呼出快捷键</label>
             <select id="hotkey"></select>
             <label class="check"><input id="auto-follow-on" type="checkbox" checked><span>跟随游戏自动启动参谋</span></label>
@@ -168,6 +176,22 @@
   const presets = [...document.querySelectorAll("[data-url]")];
   const fields = ["endpoint", "model", "backup", "key"];
   const expired = "设置已关闭或超时，请重新启动设置程序。";
+  let providerGuides = {};
+
+  function renderGuide(endpoint) {
+    const entries = Object.values(providerGuides);
+    const hit = entries.find(p => p.endpoint && p.endpoint === endpoint) || providerGuides.custom;
+    if (!hit) return;
+    $("api-guide-title").textContent = hit.label + " · 密钥获取引导";
+    $("api-guide-steps").textContent = hit.guide_steps || "";
+    const link = $("api-guide-link");
+    if (hit.console_url) {
+      link.href = hit.console_url;
+      link.style.display = "inline-block";
+    } else {
+      link.style.display = "none";
+    }
+  }
 
   function report(text, kind = "") {
     $("report").textContent = text;
@@ -181,6 +205,7 @@
     for (const id of fields) $(id).value = profile[id] || "";
     consentOff();
     markPreset();
+    renderGuide($("endpoint").value.trim());
   }
   function consentOff() {
     $("vision-on").checked = false;
@@ -218,6 +243,7 @@
     $("key").value = "";
     consentOff();
     markPreset();
+    renderGuide($("endpoint").value.trim());
   });
   $("vision-model").addEventListener("input", () => {
     $("vision-on").disabled = !$("vision-model").value.trim();
@@ -233,6 +259,8 @@
       data.approved_endpoint = visionOn ? $("endpoint").value.trim() : "";
       data.web = $("web-on").checked;
       data.full_intel = $("full-intel-on").checked;
+      data.novice_mode = $("novice-mode-on").checked;
+      data.panel_size = $("panel-size").value || "standard";
       data.hotkey = $("hotkey").value || "ALT+C";
       data.auto_follow = $("auto-follow-on").checked;
       data.minimize_to_tray = $("tray-min-on").checked;
@@ -251,6 +279,8 @@
           $("vision-model").value = "";
           $("web-on").checked = false;
           $("full-intel-on").checked = true;
+          $("novice-mode-on").checked = true;
+          $("panel-size").value = "standard";
           $("hotkey").value = "ALT+C";
           $("auto-follow-on").checked = true;
           $("tray-min-on").checked = true;
@@ -267,7 +297,8 @@
   $("clear").addEventListener("click", () => {
     if (confirm("确定清除全部厂商的模型设置和密钥吗？此操作无法撤销。")) run("clear");
   });
-  request("load").then(({profile, vision, web, full_intel, hotkey, auto_follow, minimize_to_tray, hotkeys, catalog}) => {
+  request("load").then(({profile, vision, web, full_intel, novice_mode, panel_size, panel_sizes, provider_guides, hotkey, auto_follow, minimize_to_tray, hotkeys, catalog}) => {
+    providerGuides = provider_guides || {};
     if (profile) {
       fill(profile);
       report("已载入本机设置，密钥不回显。");
@@ -280,6 +311,15 @@
       $("vision-on").disabled = false;
       $("vision-on").checked = true;
     }
+    const psSel = $("panel-size");
+    psSel.textContent = "";
+    for (const item of (panel_sizes || [{id: "standard", label: "标准 (420×506 · 默认)"}])) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.label;
+      psSel.appendChild(opt);
+    }
+    psSel.value = panel_size || "standard";
     const sel = $("hotkey");
     sel.textContent = "";
     for (const item of (hotkeys || ["ALT+C"])) {
@@ -291,9 +331,11 @@
     sel.value = hotkey || "ALT+C";
     $("web-on").checked = web === true;
     $("full-intel-on").checked = full_intel !== false;
+    $("novice-mode-on").checked = novice_mode !== false;
     $("auto-follow-on").checked = auto_follow !== false;
     $("tray-min-on").checked = minimize_to_tray !== false;
     renderSources(catalog);
+    renderGuide($("endpoint").value.trim());
     $("controls").disabled = false;
   }).catch(() => report(expired, "error"));
 </script>

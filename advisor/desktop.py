@@ -36,16 +36,35 @@ def locate(selected):
     return user, game
 
 
-def inspect_install(base, user, game):
-    state, detail = _modinstall().inspect(base, user, game)
+def inspect_install(base, user, game, *, panel_size="standard"):
+    state, detail = _modinstall().inspect(base, user, game, panel_size=panel_size)
     return Installation("start" if state == "ready" else state, detail)
 
 
-def manage(action, base, user, game):
+def manage(action, base, user, game, *, panel_size="standard"):
     mi = _modinstall()
     if action in ("install", "update") and (game is None or not (Path(game) / mi.GAME_EXE).is_file()):
         return mi.Status(4, ("没有找到游戏目录，已停止安装。",))
-    return mi.perform(action, base, user, game)
+    return mi.perform(action, base, user, game, panel_size=panel_size)
+
+
+def apply_panel_size(base, user, panel_size):
+    return _modinstall().apply_panel_size(base, user, panel_size)
+
+
+def health_check(base, user, game, installation, active, unreadable,
+                 *, store=None, running=False, panel_size="standard"):
+    from advisor import health
+    return health.run_health_check(
+        base, user, game, installation, active, unreadable,
+        store=store, running=running, panel_size=panel_size,
+    )
+
+
+def export_aar(aar_markdown, chat_text, *, tag=None, out_dir=None):
+    from advisor import aar
+    content = aar_markdown or aar.fallback_markdown_from_chat(chat_text)
+    return aar.export_markdown(content, tag=tag, out_dir=out_dir)
 
 
 def main_action(action, running):
@@ -111,10 +130,14 @@ class Runner:
         try:
             report = lambda text: self.events.put(("message", text))
             history = lambda text: self.events.put(("history", text))
+            aar_cb = lambda text: self.events.put(("aar", text))
             try:
-                target(stop, report, history)
+                target(stop, report, history, aar_cb)
             except TypeError:
-                target(stop, report)
+                try:
+                    target(stop, report, history)
+                except TypeError:
+                    target(stop, report)
         except Exception:
             self.events.put(("error", RUNTIME_ERROR))
         finally:

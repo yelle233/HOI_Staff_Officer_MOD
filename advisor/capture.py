@@ -18,6 +18,11 @@ FRAME_TTL = 30.0
 POLL = 0.025
 MAX_CLIENT = 4096
 ALT, KEY_C, ESC, LBUTTON = 0x12, 0x43, 0x1B, 0x01
+PANEL_INPUT_BOUNDS = {
+    "compact": (556, 34, 366, 152, 130),
+    "standard": (606, 34, 406, 152, 130),
+    "large": (740, 34, 526, 152, 130),
+}
 
 
 def _chunk(kind, data):
@@ -235,12 +240,14 @@ class _Win32:
 
 
 class Capture:
-    def __init__(self, pid, exe, backend=None, clock=time.monotonic, threaded=None, hotkey=(KEY_C, 1)):
+    def __init__(self, pid, exe, backend=None, clock=time.monotonic, threaded=None, hotkey=(KEY_C, 1),
+                 panel_size="standard"):
         if not ntpath.isabs(exe) or ntpath.basename(exe).lower() != "hoi4.exe":
             raise ValueError("capture needs the absolute path to hoi4.exe")
         self.pid, self.exe = pid, ntpath.normcase(ntpath.normpath(exe))
         self.backend, self.clock, self.threaded = backend, clock, threaded
         self.hotkey = hotkey
+        self.panel_size = panel_size if panel_size in PANEL_INPUT_BOUNDS else "standard"
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.epoch = 0
@@ -313,12 +320,13 @@ class Capture:
                      client_height=height)
 
     def _input_click(self, hwnd):
-        """Only the default 1x edit box after capture, and only before take: panel (10,-606), field (16,448), box (8,6)."""
+        """Only the default 1x edit box after capture, matching the active panel size preset."""
         if not self.frame or not self.frame.client_height:
             return False
         point = self.backend.cursor(hwnd)
         height, self.frame.client_height = self.frame.client_height, None
-        return bool(point and height >= 606 and 34 <= point[0] < 406 and height - 152 <= point[1] < height - 130)
+        min_h, x0, x1, y0_off, y1_off = PANEL_INPUT_BOUNDS.get(self.panel_size, PANEL_INPUT_BOUNDS["standard"])
+        return bool(point and height >= min_h and x0 <= point[0] < x1 and height - y0_off <= point[1] < height - y1_off)
 
     def _step(self):
         now = self.clock()

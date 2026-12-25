@@ -10,6 +10,7 @@ HELP = """随军参谋 0.4.2（实验版）
   python -m advisor --settings 直接打开原生模型设置页（仅 Windows）
   python -m advisor --web-settings 旧浏览器设置页，仅用于排错（仅 Windows）
   python -m advisor --check    检查程序能否运行，不需要游戏
+  python -m advisor --health   执行开局红绿灯体检（插件/播放集/铁人/模型）
   python -m advisor --country-shape 只在本机输出本国数据结构（仅 Windows，不含数值与名称）
   python -m advisor --help     显示本说明
 """
@@ -28,7 +29,8 @@ def _probe_on_path():
 def check():
     _probe_on_path()
     for name in ("advisor.runtime", "advisor.settings", "advisor.desktop", "advisor.providers", "advisor.win32",
-                 "advisor.world", "codec_hoi", "icons", "pipe_client"):
+                 "advisor.world", "advisor.novice", "advisor.designer", "advisor.combat_diag",
+                 "advisor.opener", "advisor.health", "advisor.aar", "codec_hoi", "icons", "pipe_client"):
         importlib.import_module(name)
     from advisor.facts import snapshot
     if not SETUP_PAGE.is_file():
@@ -92,6 +94,25 @@ def main(argv=None):
         return 0
     if "--check" in argv:
         return check()
+    if "--health" in argv:
+        _probe_on_path()
+        from advisor import desktop, health, settings
+        from advisor.transport import ModelError
+        store = settings.Store()
+        try:
+            active = store.load()
+            unreadable = False
+        except ModelError:
+            active = None
+            unreadable = True
+        panel_size = store.panel_size()
+        user, game = desktop.locate(None)
+        inst = desktop.inspect_install(ROOT, user, game, panel_size=panel_size)
+        report = health.run_health_check(
+            ROOT, user, game, inst, active, unreadable, store=store, panel_size=panel_size
+        )
+        print(health.format_cli_report(report))
+        return 0
     if sys.platform != "win32":
         print("随军参谋只能在 Windows 上运行。")
         return 1

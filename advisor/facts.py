@@ -401,6 +401,10 @@ _BRIEF_LIST_FIELDS = (
     ("playbook_120", 5, 56),
     ("campaign_plan", 6, 64),
     ("coach_leaks", 3, 48),
+    ("ui_nav_hints", 4, 72),
+    ("designer_blueprint", 6, 88),
+    ("combat_diag", 6, 88),
+    ("opener_checklist", 6, 80),
     ("world_overview", 6, 96),
     ("strait_status", 10, 96),
     ("foreign_countries", 10, 128),
@@ -492,9 +496,12 @@ FULL_INTEL_SYSTEM = """
 - 引用实时数值须与摘要一致，不得凭空捏造；通用 1.20 老玩家打法与操作建议仍鼓励直给。"""
 
 
-def messages(question, selected, history, repair=False, full_intel=False):
+def messages(question, selected, history, repair=False, full_intel=False, novice_mode=False):
     note = "\n重新按指定纯 JSON 格式回答，不要附加代码块或多余说明。" if repair else ""
     extra = FULL_INTEL_SYSTEM if full_intel else ""
+    if novice_mode:
+        from .novice import NOVICE_SYSTEM
+        extra += NOVICE_SYSTEM
     result = [{"role": "system", "content": SYSTEM + extra + note}]
     for previous, answer in list(history)[-10:]:
         result.extend([{"role": "user", "content": previous}, {"role": "assistant", "content": answer}])

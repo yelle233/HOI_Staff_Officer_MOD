@@ -196,7 +196,7 @@ _STATUS_CN = {
 _TRADE_RE = re.compile(r"贸易|资源|进口|买不到|买不了|购入|购买|海峡|运河|封锁|禁运|运输船|航线|断航|护航|钢铁|橡胶|石油|煤炭|铝|钨|铬")
 _WORLD_RE = re.compile(r"全球|世界|局势|态势|各国|全图|阵营|大战|最强|排名|对比|敌国|敌军|对手|列强|紧张度|全面分析|全局|体检")
 _STATE_RE = re.compile(r"地区|省份|地块|占领|控制|归属|抵抗|顺从|殖民地|工厂分布|哪[里个]产|谁控制|资源分布|要塞|港口|机场|海峡|运河|贸易|橡胶|石油|钢|铝|钨|铬|煤")
-_COMBAT_RE = re.compile(r"战斗|进攻|推进|打不过|打不动|前线|战线|伤亡|损失|包围|战况")
+_COMBAT_RE = re.compile(r"战斗|进攻|推进|打不过|打不动|前线|战线|伤亡|损失|包围|战况|红泡|绿泡|泡泡")
 _AIR_RE = re.compile(r"空军|制空|飞机|战斗机|轰炸机|空战|雷达|空域|空优")
 _SUPPLY_RE = re.compile(r"补给|后勤|铁路|港口|补给中心|断补|断供|火车|卡车")
 _WEATHER_RE = re.compile(r"天气|泥泞|严寒|季节|下雪|下雨|风暴|寒冬")
@@ -883,20 +883,87 @@ def summarize_foreign_country(tag, text, atlas, state_agg, relations, focus_name
     return line[:126]
 
 
-def parse_global_combat(text, player, atlas):
+def _combat_side_tag(value) -> str | None:
+    if isinstance(value, str) and TAG.fullmatch(value):
+        return value
+    if isinstance(value, Block):
+        for key in ("country", "tag", "owner"):
+            v = value.get(key)
+            if isinstance(v, str) and TAG.fullmatch(v):
+                return v
+    return None
+
+
+def parse_player_combats(text, player, atlas):
+    """Parse active land combats involving `player`, identifying red-bubble (losing) battles."""
+    empty = {"total": 0, "own": 0, "red_count": 0, "summary": "", "details": []}
+    if not text or not player:
+        return empty
     root = _parse_block(text)
     if root is None:
-        return []
+        return empty
     holder = root.block("combat") or root
     land = holder.blocks("combat") or holder.blocks("land_combat")
     if not land:
         count = sum(1 for _, b in holder.children() if isinstance(b, Block))
-        return [f"全局战斗记录: {count}处"] if count else []
+        return {"total": count, "own": 0, "red_count": 0,
+                "summary": f"全局战斗记录: {count}处" if count else "", "details": []}
     own = 0
+    red_items = []
     for c in land:
-        if c.get("attacker") == player or c.get("defender") == player:
-            own += 1
-    return [f"全局进行中战斗: {len(land)}处(含本国{own}处)"]
+        atk = _combat_side_tag(c.get("attacker")) or _combat_side_tag(c.block("attacker"))
+        dfn = _combat_side_tag(c.get("defender")) or _combat_side_tag(c.block("defender"))
+        if player not in (atk, dfn):
+            continue
+        own += 1
+        is_atk = atk == player
+        opp = dfn if is_atk else atk
+        prog_raw = c.get("progress")
+        prog = float(prog_raw) if _num(prog_raw) else None
+        if prog is not None and 0 <= prog <= 1:
+            prog_pct = round(prog * 100, 1)
+        elif prog is not None and 0 <= prog <= 100:
+            prog_pct = round(prog, 1)
+        else:
+            prog_pct = None
+        is_red = False
+        if prog_pct is not None:
+            is_red = (prog_pct < 45) if is_atk else (prog_pct > 55)
+        if not is_red:
+            continue
+        parts = ["进攻" if is_atk else "防守"]
+        if opp:
+            parts.append(f"vs{atlas.country_name(opp)}")
+        if prog_pct is not None:
+            # Show player's odds approximation
+            win_pct = round(prog_pct if is_atk else 100 - prog_pct)
+            parts.append(f"胜算约{win_pct}%")
+        prov = c.get("province")
+        if type(prov) is int and prov > 0:
+            parts.append(f"省{prov}")
+        if c.get("river") in ("yes", 1) or (_num(c.get("river")) and c.get("river") > 0):
+            parts.append("渡河")
+        fort = c.get("fort")
+        if _num(fort) and fort > 0:
+            parts.append(f"要塞{int(fort)}级")
+        terrain = c.get("terrain")
+        if isinstance(terrain, str) and terrain and len(terrain) <= 16:
+            parts.append(terrain)
+        red_items.append((prog_pct if is_atk else (100 - prog_pct) if prog_pct is not None else 50,
+                          "红泡:" + " ".join(parts)))
+    red_items.sort(key=lambda item: item[0])
+    details = [txt for _, txt in red_items[:3]]
+    red_count = len(red_items)
+    if red_count:
+        summary = f"全局进行中战斗: {len(land)}处(含本国{own}处, 红泡劣势{red_count}处)"
+    else:
+        summary = f"全局进行中战斗: {len(land)}处(含本国{own}处)"
+    return {"total": len(land), "own": own, "red_count": red_count, "summary": summary, "details": details}
+
+
+def parse_global_combat(text, player, atlas):
+    info = parse_player_combats(text, player, atlas)
+    return [info["summary"]] if info["summary"] else []
 
 
 def parse_global_air(text, atlas, player=None):
@@ -1474,7 +1541,11 @@ class WorldIntel:
             if own_facts.get("convoys") is not None:
                 mechanics.append(f"运输船余量: {int(own_facts['convoys'])}")
         if _COMBAT_RE.search(q):
-            mechanics.extend(parse_global_combat(self._get_section("combat", now), player, self._atlas))
+            combat_info = parse_player_combats(self._get_section("combat", now), player, self._atlas)
+            if combat_info["summary"]:
+                mechanics.append(combat_info["summary"])
+            if combat_info["details"]:
+                out["combat_details"] = combat_info["details"]
         if _AIR_RE.search(q):
             mechanics.extend(parse_global_air(self._get_section("air", now), self._atlas, player=player))
         if _SUPPLY_RE.search(q):
@@ -1591,7 +1662,14 @@ class WorldIntel:
                     parts.append(f"{idle_docks}座船坞")
                 alerts.append(("mil_factory", f"闲置产能：约{'/'.join(parts)}未分配产线"))
 
-        # 6. High occupation resistance (>= 50%) from own occupation_status or states map.
+        # 6. Active red-bubble combat warning when at war.
+        if own_facts.get("at_war") is True:
+            cinfo = parse_player_combats(self._get_section("combat", now), player, self._atlas)
+            red_cnt, own_cnt = cinfo["red_count"], cinfo["own"]
+            if red_cnt >= 3 or (own_cnt >= 2 and red_cnt * 2 >= own_cnt):
+                alerts.append(("army", f"前线红泡受阻：{red_cnt}/{own_cnt}场劣势，可问“红泡诊断”"))
+
+        # 7. High occupation resistance (>= 50%) from own occupation_status or states map.
         res_hit = None
         if own_country is not None:
             occ = own_country.block("occupation_status")

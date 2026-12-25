@@ -14,6 +14,31 @@ ACTIONS = {
     "城市战": "城市战受罚：先用支援部队再进城",
     "夜战": "夜战受罚：尽量白天进攻",
     "山地": "山地受罚：换用山地部队再进攻",
+    "敌方空中优势": "敌方红空压制：按F3派战斗机夺制空，或师编支援防空",
+    "空中优势": "制空权劣势：按F3调战斗机护航并配支援防空",
+    "制空": "制空权受罚：按F3查看空域颜色并补充战斗机",
+    "堑壕": "敌军挖壕厚：用装甲/炮兵/CAS先砸松再推",
+    "工事": "敌方工事减伤：多方向围攻或换绕行路线",
+    "装甲": "装甲受限：核对穿甲值或补充反坦/坦克",
+    "穿甲": "穿甲不足：加支援反坦/升级主炮，别硬啃重甲",
+    "未能击穿": "未击穿敌方装甲：加反坦或绕开敌军坦克师",
+    "补给": "补给受罚：按F4补给地图给中心切双卡车或升铁路",
+    "缺少补给": "缺补给严重：先修铁路港口、停攻避免白掉装备",
+    "缺少燃料": "缺燃料惩罚：暂停非必要演习，优先保障前线装甲/空军",
+    "燃料不足": "燃料不足导致机动/装甲受罚：先补油或停攻",
+    "装备不足": "部队缺装：按I查后勤缺口，优先增产短缺装备",
+    "人力不足": "缺人力：按Q政治检查征兵法案",
+    "超宽": "作战宽度超宽受罚：抽走多余师或统一改18/30宽模板",
+    "堆叠": "堆叠惩罚：不要把过多师同时挤进同一格进攻",
+    "作战宽度": "作战宽度不利：调整编制宽度贴合地形",
+    "两栖": "两栖登陆惩罚：换陆战师+岸轰+制空再登",
+    "海峡": "海峡强渡受罚：改走其他陆路或先夺控制权",
+    "登陆": "登陆受罚：确认港口补给和制空权后再抢滩",
+    "丛林": "丛林惩罚重：避免装甲硬推，改用步兵/特种",
+    "沼泽": "沼泽惩罚重：绕开沼泽地带推进",
+    "沙漠": "沙漠损耗高：注意补给与后勤连",
+    "森林": "森林削弱装甲：优先步炮协同或绕道",
+    "丘陵": "丘陵受罚：换山地/步兵推进",
 }
 FRIENDLY = frozenset({"我方进攻修正", "我方部队", "己方进攻", "我方攻击", "我军进攻", "我方战斗修正"})
 OPPOSING = re.compile(r"敌方|敌军|对方|对手|enemy", re.I)
@@ -204,6 +229,38 @@ def _cloud(frame, rows, vision):
         return None
     value = _accept_vision(token, answer)
     return None if value is None or not frame.valid() else (modifier, value)
+
+
+def observe_combat_multi(rows, limit: int = 3) -> list[tuple[str, float]]:
+    """Extract up to `limit` negative friendly combat modifiers from OCR rows."""
+    if not rows:
+        return []
+    texts = _row_texts(rows)
+    if any(PRIVATE.search(text) for text in texts):
+        return []
+    found = []
+    seen = set()
+    # Sort longer keys first so '敌方空中优势' matches before '空中优势'/'制空'
+    sorted_keys = sorted(ACTIONS.keys(), key=len, reverse=True)
+    for i, text in enumerate(texts):
+        matched_key = next((k for k in sorted_keys if k in text), None)
+        if not matched_key or matched_key in seen:
+            continue
+        # Reject opposing-side rows except explicit self-penalty labels like "敌方空中优势".
+        if matched_key != "敌方空中优势" and OPPOSING.search(text):
+            continue
+        pct_match = PERCENT.search(text)
+        if not pct_match and i + 1 < len(texts):
+            pct_match = PERCENT.search(texts[i + 1])
+        if not pct_match:
+            continue
+        val = float(pct_match.group(0)[:-1])
+        if -100 <= val < 0:
+            found.append((matched_key, val))
+            seen.add(matched_key)
+            if len(found) >= limit:
+                break
+    return found
 
 
 def observe(frame, question, resolve_title, vision=None):
