@@ -28,7 +28,7 @@ def _probe_on_path():
 def check():
     _probe_on_path()
     for name in ("advisor.runtime", "advisor.settings", "advisor.desktop", "advisor.providers", "advisor.win32",
-                 "codec_hoi", "icons", "pipe_client"):
+                 "advisor.world", "codec_hoi", "icons", "pipe_client"):
         importlib.import_module(name)
     from advisor.facts import snapshot
     if not SETUP_PAGE.is_file():

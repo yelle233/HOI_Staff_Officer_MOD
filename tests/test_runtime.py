@@ -3183,3 +3183,42 @@ def test_stacked_alert_carousel_and_full_hover_tooltip(tmp_path):
     ctx.session.step()
     assert ctx.client.log_values("AI_ADVISOR_ALERT")[-1] == ""
     assert ctx.client.log_values("AI_ADVISOR_ALERT_TIP")[-1] == runtime.DEFAULT_TOGGLE_TIP
+
+
+def test_full_intel_diagnoses_strait_blockade_and_respects_toggle(tmp_path):
+    own = country_text(
+        "convoys=100 "
+        "diplomacy={ active_relations={ ENG={ war=yes } } } "
+        "production={ military_lines={ active_factories=5 resources={ { resource=rubber need=8 } } } }"
+    )
+    reply_json = json.dumps({"lines": [
+        {"icon": "supply", "kind": "advice", "text": "结论：直布罗陀海峡被ENG封锁且苏伊士已封锁"},
+        {"icon": "civ_factory", "kind": "advice", "text": "1. 改建合成炼油厂补橡胶"},
+    ]}, ensure_ascii=False)
+    ctx = make(tmp_path, profile=True, countries={"GER": own}, model=reply_json)
+    ctx.session.llm_first = True
+    ctx.session.allow_full_intel = True
+    ctx.client.replies.update({
+        "world.meta": lambda: '1.0\x1fdate="1940.5.1.1" threat={threat=0.75} flags={SUEZ_CANAL_BLOCKED=1} country_tags={GER ENG MAL}',
+        "provinces": lambda spec: "1.0\x1fprovinces={ 4135={controller=ENG} 9945={controller=ENG} 12049={controller=ENG} }",
+        "states": lambda *args: "1.0\x1fstates={ 336={owner=MAL controller=MAL resources={rubber=240} buildings={industrial_complex={level=2}}} }",
+        "country.any": lambda tag: "1.0\x1fpolitics={ruling_party=democratic political_power=80} units={division={}} num_ships=160 convoys=700 at_war=yes",
+        "world.section": lambda name: f"1.0\x1f{name}={{}}",
+    })
+    ask(ctx, "为什么我买不到橡胶")
+    sent_payload = json.loads(ctx.sent[-1][-1]["content"])["本国摘要"]
+    assert sent_payload["game_date"] == "1940.05.01"
+    assert any("直布罗陀海峡" in s and "禁贸易" in s for s in sent_payload["strait_status"])
+    assert any("苏伊士运河" in s and "已封锁" in s for s in sent_payload["strait_status"])
+    assert any("ENG" in s for s in sent_payload["foreign_countries"])
+    assert any("MAL" in s and "橡胶" in s for s in sent_payload["region_intel"])
+    assert "全图情报模式已开启" in ctx.sent[-1][0]["content"]
+    assert "直布罗陀海峡" in ctx.client.last_log()
+
+    # Toggling full_intel OFF stops all global read commands completely.
+    ctx.coach.store.set_full_intel(False)
+    ctx.client.calls.clear()
+    ask(ctx, "现在燃料够吗")
+    called = ctx.client.commands()
+    assert not (called & {"world.meta", "provinces", "states", "country.any", "world.section"})
+

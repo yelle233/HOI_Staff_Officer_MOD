@@ -258,18 +258,55 @@ def scope_unknown(text):
                for part in _CLAUSE_BREAK.split(text))
 
 
+_WORLD_INTEL_FIELDS = (
+    "world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics",
+)
 _LOCAL_DETAIL_FIELDS = ("equipment_stock", "mil_lines", "naval_lines", "local_intel", "construction_queue",
                         "active_research", "army_composition", "diplomacy_status", "playbook_120",
-                        "campaign_plan", "coach_leaks")
+                        "campaign_plan", "coach_leaks") + _WORLD_INTEL_FIELDS
 
 
-def _grounded(text, kind, selected, allowed):
+def _world_numbers(selected):
+    """Collect every numeric token appearing verbatim in verified world/detail strings."""
+    nums = set()
+    for field in _LOCAL_DETAIL_FIELDS:
+        items = selected.get(field)
+        if not isinstance(items, (list, tuple)):
+            continue
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            for token in _NUMBER.finditer(item):
+                try:
+                    n = Decimal(token[1].replace(" ", "").replace("−", "-"))
+                    nums.add(n)
+                except Exception:
+                    continue
+    return nums
+
+
+def _grounded(text, kind, selected, allowed, *, full_intel=False):
     # The brief uses Arabic numerals and "%" for percentages. Don't silently
     # accept spelled-out percentages or the digits in the player's country code.
     text = _PREFIX.sub("", text, count=1)
-    if not _COMBAT.search(text) and any(
+    if not (_COMBAT.search(text) and not full_intel) and any(
             text == clean(item) for field in _LOCAL_DETAIL_FIELDS
             for item in selected.get(field, ()) if isinstance(item, str)):
+        return True
+    if full_intel:
+        tag = selected.get("tag")
+        if tag and not tag.isalpha():
+            text = re.sub(rf"(?<![A-Za-z0-9]){tag}(?![A-Za-z0-9])", "", text)
+        allowed_nums = {n for n, _ in allowed} | _world_numbers(selected)
+        for clause in _CLAUSE_BREAK.split(text):
+            clause = _EXAMPLE.sub("", clause)
+            for token in _NUMBER.finditer(clause):
+                try:
+                    n = Decimal(token[1].replace(" ", "").replace("−", "-"))
+                except Exception:
+                    return False
+                if n not in allowed_nums:
+                    return False
         return True
     if _CN_QUANTITY.search(_CN_IDIOMS.sub("", text)) or re.search(r"[百千]分之", text):
         return False
@@ -316,13 +353,13 @@ def _grounded(text, kind, selected, allowed):
     return True
 
 
-def _plain_rows(content, key, selected, allowed):
+def _plain_rows(content, key, selected, allowed, *, full_intel=False):
     rows = [(icon, text) for icon, text in _plain_fallback(content, key)
-            if not private_text(text) and _grounded(text, "advice", selected, allowed)]
+            if not private_text(text) and _grounded(text, "advice", selected, allowed, full_intel=full_intel)]
     return compact(rows, max_lines=MAX_LINES)
 
 
-def validate(content, selected, facts, key):
+def validate(content, selected, facts, key, *, full_intel=False):
     """Validate structure, privacy and markup with tolerant JSON extraction and safe fallback."""
     rows, dirty = _extract_rows(content)
     rewrite = dirty or not 1 <= len(rows) <= MAX_LINES
@@ -354,7 +391,7 @@ def validate(content, selected, facts, key):
         if not re.search(r"[\u3400-\u9fff]", text) or (key and key in text):
             rewrite = True
             continue
-        if private_text(text) or not _grounded(text, kind, selected, allowed):
+        if private_text(text) or not _grounded(text, kind, selected, allowed, full_intel=full_intel):
             rewrite = True
             continue
         icon = _icon(icon_raw, facts)
@@ -362,7 +399,7 @@ def validate(content, selected, facts, key):
         if len(result) == MAX_LINES:
             break
     if not result and not rows and '"lines"' not in content:
-        fallback = _plain_rows(content, key, selected, allowed)
+        fallback = _plain_rows(content, key, selected, allowed, full_intel=full_intel)
         if fallback:
             return fallback, True
         rewrite = True

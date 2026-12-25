@@ -399,6 +399,11 @@ _BRIEF_LIST_FIELDS = (
     ("playbook_120", 5, 56),
     ("campaign_plan", 4, 48),
     ("coach_leaks", 3, 48),
+    ("world_overview", 6, 96),
+    ("strait_status", 10, 96),
+    ("foreign_countries", 10, 128),
+    ("region_intel", 8, 112),
+    ("world_mechanics", 8, 112),
 )
 
 
@@ -467,9 +472,24 @@ kind 只能为 fact 或 advice。icon 只能选 army、supply、organisation、m
 mil_factory、political_power、command_power、focus、railway、research。不要在 text 里加图标或特殊标记。"""
 
 
-def messages(question, selected, history, repair=False):
+FULL_INTEL_SYSTEM = """
+【全图情报模式已开启】
+本轮摘要除本国数据外，还包含以下实时全图与全局机制字段：
+- world_overview：当前日期、世界紧张度、现存国家数、全局封锁标志、阵营成员、全球工业前列国家；
+- strait_status：苏伊士运河、直布罗陀海峡、丹麦海峡、博斯普鲁斯/达达尼尔、巴拿马/基尔运河、霍尔木兹/奥特朗托等海峡的实时控制国、状态(敌方控制/争夺中/已封锁/中立/友方)、禁贸易/禁水面舰/禁潜艇/禁陆军权限及关键省份ID；
+- foreign_countries：相关/交战/被提及/工业前列他国的实时兵力(师数/舰艇/运输船/人力)、工厂(民/军/坞)、法案、稳定度、战支、燃料、当前国策及与本国的双边关系(敌对/盟友/贸易/禁运/宣称)；
+- region_intel：被提及地区的归属/控制/工业/资源/抵抗度，全球紧缺或被问资源的主产控制国排名，以及占领状态；
+- world_mechanics：当前贸易明细、禁运对象、运输船余量、全局战斗/空域/补给网/天气/权力平衡/突袭/学说/和谈/编制模板统计。
+分析要求：
+- 当玩家问“为什么买不到某资源/无法进口/断航”时，务必优先核查 strait_status（是否某海峡/运河被敌方控制、争夺中或已封锁）、foreign_countries（交战/禁运/阵营）、region_intel（资源主产国被谁控制）以及运输船余量，直接精准指出具体原因和解决路线（如改向其他陆路/未封锁贸易国购买、夺回控制省、建合成炼油厂）。
+- 当玩家询问他国兵力/工业/国策或全球局势对比时，可直接依据 foreign_countries、world_overview、region_intel 给出明确判断与数值引用，不要再说“不含敌国兵力或地图数据”。
+- 引用实时数值须与摘要一致，不得凭空捏造；通用 1.20 老玩家打法与操作建议仍鼓励直给。"""
+
+
+def messages(question, selected, history, repair=False, full_intel=False):
     note = "\n重新按指定纯 JSON 格式回答，不要附加代码块或多余说明。" if repair else ""
-    result = [{"role": "system", "content": SYSTEM + note}]
+    extra = FULL_INTEL_SYSTEM if full_intel else ""
+    result = [{"role": "system", "content": SYSTEM + extra + note}]
     for previous, answer in list(history)[-10:]:
         result.extend([{"role": "user", "content": previous}, {"role": "assistant", "content": answer}])
     content = json.dumps({"问题": question, "本国摘要": selected}, ensure_ascii=False, allow_nan=False)

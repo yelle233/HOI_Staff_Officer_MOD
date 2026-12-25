@@ -231,6 +231,13 @@ class Coach:
                     return previous
         return question
 
+    def _full_intel(self) -> bool:
+        fn = getattr(self.store, "full_intel_enabled", None)
+        try:
+            return (fn() is True) if callable(fn) else False
+        except Exception:
+            return False
+
     def ask(self, question: str, facts: dict, local_lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
         if private_text(question):
             return [PRIVATE_REPLY]
@@ -259,9 +266,13 @@ class Coach:
         if key and (key in raw or key in question):
             return [PRIVATE_REPLY]
         selected = brief(self._topic(question), facts)
+        has_world = any(k in selected for k in (
+            "world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics",
+        ))
+        full_intel = self._full_intel() or has_world
         retried = backup = refused = repair = False
         while True:
-            payload = messages(question, selected, self._history, repair=repair)
+            payload = messages(question, selected, self._history, repair=repair, full_intel=full_intel)
             try:
                 content = self.send(profile, key, payload)
                 plain = not content.lstrip().startswith(("{", "[", "```"))
@@ -282,7 +293,7 @@ class Coach:
             except Exception:
                 return _diagnostic(local_lines, str(ModelError("provider")))
 
-            lines, needs_rewrite = validate(content, selected, facts, key)
+            lines, needs_rewrite = validate(content, selected, facts, key, full_intel=full_intel)
             if needs_rewrite and not repair:
                 repair = True
                 continue
@@ -293,7 +304,8 @@ class Coach:
                                 if row[1].startswith("未读取对局") and scope_unknown(row[1])),
                                ("army", "未读取对局，仅供参考"))
                 lines = compact([missing] + lines)
-            if _SCOPE in local_lines and not any(scope_unknown(text) for _, text in lines):
+            if (not (full_intel and has_world) and _SCOPE in local_lines
+                    and not any(scope_unknown(text) for _, text in lines)):
                 lines = lines[:MAX_LINES - 1] + [_SCOPE]
             if not refused:
                 self._history.append((question, clean(" ".join(text for _, text in lines))))

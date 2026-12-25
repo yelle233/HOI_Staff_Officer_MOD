@@ -696,3 +696,20 @@ def test_launcher_resource_fits_its_documented_grid():
             assert x + w <= 360 and y + h <= 266, line.strip()
     assert "在 Paradox 启动器里启用“随军参谋”，再手动启动游戏。" in rc
     assert "进入非铁人对局后按 Alt+C 提问。参谋窗口可以最小化。" in rc
+
+
+def test_full_intel_toggle_defaults_on_and_saves_in_advanced_section(harness):
+    harness.dash.show("models")
+    assert harness.controls.checks[1118] is True
+    assert harness.controls.visible[1118] is False
+    harness.controls.checks[1105] = True
+    harness.dash.on_command(1105, BN_CLICKED)
+    assert harness.controls.visible[1118] is True
+    fill(harness, DEEPSEEK.endpoint, "deepseek-flash", key=KEY)
+    harness.controls.checks[1118] = False
+    harness.dash.on_command(1118, BN_CLICKED)
+    harness.dash.on_command(1110, BN_CLICKED)
+    harness.pump()
+    assert harness.store.full_intel_enabled() is False
+    assert harness.controls.checks[1118] is False
+

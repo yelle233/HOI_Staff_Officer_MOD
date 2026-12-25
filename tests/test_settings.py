@@ -795,3 +795,33 @@ def test_web_settings_reports_a_browser_failure_not_a_model_error(store, monkeyp
 def test_browser_page_clear_wording_matches_the_all_provider_action():
     page = settings.Path(settings.__file__).with_name("setup.html").read_text(encoding="utf-8")
     assert "清除全部厂商的模型设置和密钥" in page and "清除本机保存的模型设置和密钥吗" not in page
+
+
+def test_full_intel_defaults_on_and_persists_across_saves_and_http(store):
+    assert store.full_intel_enabled() is True
+    store.set_full_intel(False)
+    assert store.full_intel_enabled() is False
+    reopened = Store(store.path, store.vault)
+    assert reopened.full_intel_enabled() is False
+    # Saving without explicit full_intel preserves the user's False choice.
+    reopened.save(LOCAL, "")
+    assert Store(store.path, store.vault).full_intel_enabled() is False
+    # Explicit validation rejects non-booleans.
+    with pytest.raises(ModelError):
+        reopened.set_full_intel("yes")
+    with pytest.raises(ModelError):
+        reopened.save(LOCAL, "", full_intel=1)
+    # HTTP /load reports full_intel, /save updates it, /clear resets to default True.
+    with running(make_server(reopened)) as server:
+        status, text = setup_request(server.url, "load")
+        assert status == 200 and json.loads(text)["full_intel"] is False
+        assert setup_request(server.url, "save", asdict(LOCAL) | {"full_intel": True})[0] == 200
+        assert server.done.wait(1)
+    assert Store(store.path, store.vault).full_intel_enabled() is True
+    store.set_full_intel(False)
+    store.clear()
+    assert store.full_intel_enabled() is True
+    assert not store.path.exists()
+    page = settings.Path(settings.__file__).with_name("setup.html").read_text(encoding="utf-8")
+    assert 'id="full-intel-on"' in page and "checked" in page
+

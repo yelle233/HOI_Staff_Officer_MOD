@@ -149,6 +149,11 @@ def read_percent(store, png, valid, send=chat):
     return text if isinstance(text, str) and VISION_TEXT.fullmatch(text) and -100 <= float(text[:-1]) < 0 else ""
 
 
+def _full_intel(data):
+    """Default ON: absent or non-boolean values evaluate to True; only explicit False disables it."""
+    return False if isinstance(data, dict) and data.get("full_intel") is False else True
+
+
 class Store:
     # One lock for every instance: a reader never sees a credential whose settings commit is pending.
     _LOCK = threading.RLock()
@@ -189,15 +194,15 @@ class Store:
                 pass
         return profile, data.get("credential") is True, data.get("web") is True, vision
 
-    def _state(self):
-        """(active, others): active is an entry or None; others maps provider id to its public entry."""
+    def _read_all(self):
+        """(active, others, full_intel): active is an entry or None; others maps provider id to its public entry."""
         text = self._text()
         try:
             data = json.loads(text or "{}")
         except (ValueError, RecursionError):
-            return None, {}
+            return None, {}, True
         if not isinstance(data, dict):
-            return None, {}
+            return None, {}, True
         active = self._entry(data) if "endpoint" in data else None
         others = {}
         found = data.get("others")
@@ -205,17 +210,27 @@ class Store:
             entry = self._entry(record) if isinstance(record, dict) else None
             if name in PRESETS and entry and entry[0].provider == name:
                 others[name] = entry
+        return active, others, _full_intel(data)
+
+    def _state(self):
+        """(active, others): active is an entry or None; others maps provider id to its public entry."""
+        active, others, _ = self._read_all()
         return active, others
 
     def _record(self, entry):
         profile, credential, web, vision = entry
         return asdict(profile) | {"credential": credential, "web": web} | ({"vision": vision} if vision else {})
 
-    def _commit(self, active, others):
+    def _commit(self, active, others, full_intel=None):
         """Atomically replace the settings file. Credentials are never written here."""
+        fi = self._read_all()[2] if full_intel is None else bool(full_intel)
         data = self._record(active) if active else {}
         if others:
             data["others"] = {name: self._record(entry) for name, entry in others.items()}
+        if data:
+            data["full_intel"] = fi
+        elif not fi:
+            data["full_intel"] = False
         if not data:
             self.path.unlink(missing_ok=True)
             return
@@ -273,6 +288,16 @@ class Store:
         active = self._state()[0]
         return active is not None and active[2]
 
+    def full_intel_enabled(self) -> bool:
+        return self._read_all()[2]
+
+    def set_full_intel(self, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all()
+            self._commit(active, others, full_intel=enabled)
+
     def key(self, profile: Profile) -> str:
         """The public lookup is active-only: an inactive provider's secret is never returned."""
         active = self._state()[0]
@@ -302,11 +327,13 @@ class Store:
         profile = normalize(profile)
         send(profile, _resolve(self, profile, key, remembered=True), [{"role": "user", "content": "Reply OK."}])
 
-    def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False) -> None:
+    def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False,
+             full_intel=None) -> None:
         profile = normalize(profile)
         with self._LOCK:
             resolved = _resolve(self, profile, key, remembered=True)
-            if type(web) is not bool or bool(vision_model) != bool(approved_endpoint):
+            if (type(web) is not bool or bool(vision_model) != bool(approved_endpoint)
+                    or (full_intel is not None and type(full_intel) is not bool)):
                 raise ModelError("config")
             vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
             active, others = self._state()
@@ -320,7 +347,7 @@ class Store:
             if key:
                 operations.append((_target(profile), key))
             entry = (profile, bool(resolved), web, vision)
-            self._transact(operations, lambda: self._commit(entry, others))
+            self._transact(operations, lambda: self._commit(entry, others, full_intel=full_intel))
 
     def remove(self, provider) -> None:
         with self._LOCK:
@@ -338,7 +365,7 @@ class Store:
             active, others = self._state()
             entries = ([active] if active else []) + list(others.values())
             operations = [(_target(entry[0]), None) for entry in entries if entry[1]]
-            self._transact(operations, lambda: self._commit(None, {}))
+            self._transact(operations, lambda: self._commit(None, {}, full_intel=True))
 
 
 class _SetupServer(ThreadingHTTPServer):
@@ -418,7 +445,7 @@ class _Handler(BaseHTTPRequestHandler):
             current, vision = store.load(), store.vision()
             return {"profile": asdict(current) if current else None,
                     "vision": {"endpoint": vision.endpoint, "model": vision.model} if vision else None,
-                    "web": store.web_enabled(), "catalog": catalog()}
+                    "web": store.web_enabled(), "full_intel": store.full_intel_enabled(), "catalog": catalog()}
         if self.path == "/clear":
             store.clear()
             return {}
@@ -436,8 +463,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.send(profile, _resolve(store, profile, key),
                              [{"role": "user", "content": "Reply OK."}])
         elif self.path == "/save":
+            full_intel = data["full_intel"] if "full_intel" in data else None
             store.save(profile, key, vision_model=data.get("vision_model", ""),
-                       approved_endpoint=data.get("approved_endpoint", ""), web=data.get("web", False))
+                       approved_endpoint=data.get("approved_endpoint", ""), web=data.get("web", False),
+                       full_intel=full_intel)
         else:
             raise ModelError("config")
         return {}

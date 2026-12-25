@@ -39,6 +39,7 @@
 #define IDC_M_VISION_MODEL 1115
 #define IDC_M_CREDENTIAL 1116
 #define IDC_M_PRIVACY 1117
+#define IDC_M_FULL_INTEL 1118
 #define IDC_LABEL_PROVIDER 1040
 #define IDC_LABEL_MODEL 1041
 #define IDC_LABEL_KEY 1042
@@ -92,9 +93,10 @@ BEGIN
     EDITTEXT        IDC_M_BACKUP, 60, 197, 115, 14, ES_AUTOHSCROLL | WS_TABSTOP
     LTEXT           "图片模型", IDC_LABEL_VISION, 182, 199, 43, 11, SS_LEFT
     EDITTEXT        IDC_M_VISION_MODEL, 226, 197, 118, 14, ES_AUTOHSCROLL | WS_TABSTOP
-    CONTROL         "允许按需发送局部游戏画面（数字截图，可能计费）", IDC_M_VISION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 215, 328, 11
-    CONTROL         "允许公开数据搜索（固定 Wiki 与攻略页面）", IDC_M_WEB, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 227, 328, 11
-    PUSHBUTTON      "删除此配置", IDC_M_DELETE, 16, 244, 78, 15, WS_TABSTOP
-    PUSHBUTTON      "清除全部", IDC_M_CLEAR, 100, 244, 78, 15, WS_TABSTOP
-    LTEXT           "仅在点击“保存并启用”后切换。密钥保存在 Windows 凭据管理器中。\r\n普通问答会发送问题、近期对话和本国摘要。图片与联网查询在高级选项中单独授权。", IDC_M_PRIVACY, 16, 203, 328, 50, SS_LEFT
+    CONTROL         "允许按需发送局部游戏画面（数字截图，可能计费）", IDC_M_VISION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 213, 328, 10
+    CONTROL         "允许公开数据搜索（固定 Wiki 与攻略页面）", IDC_M_WEB, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 224, 328, 10
+    CONTROL         "允许分析游戏内获取不到的数据（全国家/地区/海峡/机制，默认开启）", IDC_M_FULL_INTEL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 235, 328, 10
+    PUSHBUTTON      "删除此配置", IDC_M_DELETE, 16, 248, 78, 14, WS_TABSTOP
+    PUSHBUTTON      "清除全部", IDC_M_CLEAR, 100, 248, 78, 14, WS_TABSTOP
+    LTEXT           "仅在点击“保存并启用”后切换。密钥保存在 Windows 凭据管理器中。\r\n全图分析默认开启（可分析全国家/地区/海峡/机制），可在高级选项中关闭或授权图片与联网。", IDC_M_PRIVACY, 16, 203, 328, 50, SS_LEFT
 END

@@ -651,3 +651,25 @@ def test_same_address_cross_provider_switch_resets_history():
     store.load.return_value = replace(PROFILE, provider="openai")
     coach.ask("问题二", FACTS, [])
     assert send.call_args.args[2] == messages("问题二", brief("问题二", FACTS), [])
+
+
+def test_full_intel_allows_world_and_enemy_metrics_without_scope_caveat():
+    world_facts = FACTS | {
+        "world_overview": ["日期1940.06.01 世界紧张度80%"],
+        "strait_status": ["直布罗陀海峡: 敌方控制(联合王国(ENG))->禁贸易、禁水面舰[省4135,9945]"],
+        "foreign_countries": ["联合王国(ENG): 关系:敌对 65师 舰180 运900"],
+    }
+    reply_text = reply(
+        line("结论：直布罗陀海峡被英国封锁导致无法进口", "supply", "advice"),
+        line("1. 英国目前有65师和180舰，世界紧张度80%", "army", "fact"),
+        line("2. 改走陆路贸易或建合成炼油厂补橡胶", "civ_factory", "advice"),
+    )
+    coach, send, store = session(reply_text)
+    store.full_intel_enabled.return_value = True
+    result = coach.ask("为什么我买不到橡胶", world_facts, LOCAL + [SCOPE])
+    assert send.call_count == 1
+    assert SCOPE not in result
+    assert any("直布罗陀海峡" in t for _, t in result)
+    assert any("65师" in t and "180舰" in t for _, t in result)
+    assert "全图情报模式已开启" in send.call_args.args[2][0]["content"]
+

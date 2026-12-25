@@ -22,17 +22,17 @@ IDS = {
     "M_TEST": 1109, "M_SAVE": 1110, "M_DELETE": 1111, "M_CLEAR": 1112, "M_STATUS": 1113, "M_BACKUP": 1114,
     "M_VISION_MODEL": 1115, "M_CREDENTIAL": 1116, "LABEL_PROVIDER": 1040, "LABEL_MODEL": 1041, "LABEL_KEY": 1042,
     "LABEL_ADDR": 1043, "LABEL_ENDPOINT": 1044, "LABEL_BACKUP": 1045, "LABEL_VISION": 1046,
-    "MANAGE": 1019, "ACTIVE": 1023, "PRIVACY": 1117,
+    "MANAGE": 1019, "ACTIVE": 1023, "PRIVACY": 1117, "M_FULL_INTEL": 1118,
 }
 SECONDARY_IDS = (1015, 1016, 1017, 1018)
 HOME_IDS = (1010, 1011, 1012, 1013, 1014, 1019, *SECONDARY_IDS, 1022, 1030)
 STATIC_ENDPOINT_IDS = (1043, 1103)
 EDIT_ENDPOINT_IDS = (1044, 1106)
-ADVANCED_IDS = (1045, 1114, 1046, 1115, 1107, 1108, 1111, 1112)
+ADVANCED_IDS = (1045, 1114, 1046, 1115, 1107, 1108, 1118, 1111, 1112)
 MODEL_IDS = (1040, 1041, 1042, 1100, 1101, 1102, 1104, 1105, 1109, 1110, 1113, 1116, 1023, 1117,
              *STATIC_ENDPOINT_IDS, *EDIT_ENDPOINT_IDS, *ADVANCED_IDS)
 EDIT_TEXT_IDS = (1102, 1114, 1115)
-INPUT_IDS = (1100, 1101, 1102, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112, 1114, 1115)
+INPUT_IDS = (1100, 1101, 1102, 1105, 1106, 1107, 1108, 1118, 1109, 1110, 1111, 1112, 1114, 1115)
 NO_GAME_UNINSTALL = "已处理模组文件，未找到游戏目录，未卸载插件。"
 UNSAVED = "设置已修改，尚未保存。"
 SWITCH_PENDING = "正在编辑，尚未切换。"
@@ -261,6 +261,7 @@ class Dashboard:
             self.c.set_text(IDS["M_VISION_MODEL"], page.vision_model)
             self.c.set_check(IDS["M_VISION"], page.vision_consent)
             self.c.set_check(IDS["M_WEB"], page.web)
+            self.c.set_check(IDS["M_FULL_INTEL"], page.full_intel)
             self.c.set_text(IDS["M_ADDR"], page.endpoint or PAGE_UNAVAILABLE)
             self.c.set_text(IDS["M_HINT"], preset.hint + "\r\n" + COST_NOTE)
             self.c.set_text(IDS["M_CREDENTIAL"], self._credential_hint())
@@ -401,7 +402,7 @@ class Dashboard:
         if (item in EDIT_TEXT_IDS and code == EN_CHANGE) or (
                 item == IDS["M_MODEL"] and code in (CBN_SELCHANGE, CBN_EDITCHANGE)):
             return self._modified()
-        if item in (IDS["M_VISION"], IDS["M_WEB"]) and code == BN_CLICKED:
+        if item in (IDS["M_VISION"], IDS["M_WEB"], IDS["M_FULL_INTEL"]) and code == BN_CLICKED:
             return self._modified()
         if code != BN_CLICKED:
             return
@@ -444,6 +445,7 @@ class Dashboard:
         page.set_key(self.c.get_text(IDS["M_KEY"]))
         page.vision_consent = bool(self.c.is_checked(IDS["M_VISION"]))
         page.web = bool(self.c.is_checked(IDS["M_WEB"]))
+        page.full_intel = bool(self.c.is_checked(IDS["M_FULL_INTEL"]))
 
     def primary(self):
         if self.busy is not None or self.closing:

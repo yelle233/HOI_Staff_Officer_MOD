@@ -170,6 +170,54 @@ std::string Dispatch(const std::string& request) {
         snprintf(msText, sizeof msText, "%.3f", ms);
         return Ok(std::string(msText) + kSep + out);
     }
+    if (cmd == "country.any") {
+        if (!has(1)) return Err("usage: country.any TAG");
+        if (!data::Ready()) return Err("data module unavailable");
+        std::string out, err;
+        double ms = 0;
+        if (!data::CountryAny(f[1], &out, &ms, &err)) return Err(err);
+        char msText[32];
+        snprintf(msText, sizeof msText, "%.3f", ms);
+        return Ok(std::string(msText) + kSep + out);
+    }
+    if (cmd == "world.meta") {
+        if (!data::Ready()) return Err("data module unavailable");
+        std::string out, err;
+        double ms = 0;
+        if (!data::WorldMeta(&out, &ms, &err)) return Err(err);
+        char msText[32];
+        snprintf(msText, sizeof msText, "%.3f", ms);
+        return Ok(std::string(msText) + kSep + out);
+    }
+    if (cmd == "provinces") {
+        if (!has(1)) return Err("usage: provinces IDS");
+        if (!data::Ready()) return Err("data module unavailable");
+        std::string out, err;
+        double ms = 0;
+        if (!data::Provinces(f[1], &out, &ms, &err)) return Err(err);
+        char msText[32];
+        snprintf(msText, sizeof msText, "%.3f", ms);
+        return Ok(std::string(msText) + kSep + out);
+    }
+    if (cmd == "states") {
+        if (!data::Ready()) return Err("data module unavailable");
+        std::string out, err;
+        double ms = 0;
+        if (!data::States(has(1) ? f[1] : std::string(), &out, &ms, &err)) return Err(err);
+        char msText[32];
+        snprintf(msText, sizeof msText, "%.3f", ms);
+        return Ok(std::string(msText) + kSep + out);
+    }
+    if (cmd == "world.section") {
+        if (!has(1)) return Err("usage: world.section NAME");
+        if (!data::Ready()) return Err("data module unavailable");
+        std::string out, err;
+        double ms = 0;
+        if (!data::WorldSection(f[1], &out, &ms, &err)) return Err(err);
+        char msText[32];
+        snprintf(msText, sizeof msText, "%.3f", ms);
+        return Ok(std::string(msText) + kSep + out);
+    }
     return Err("unknown command");
 }
 

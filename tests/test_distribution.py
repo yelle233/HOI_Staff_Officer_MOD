@@ -27,7 +27,7 @@ MOD_FILES = {
 SOURCES = {
     "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "advisor/__init__.py", "advisor/__main__.py",
     "advisor/setup.html", "advisor/settings.py", "advisor/transport.py", "advisor/focus.py", "advisor/guide.py",
-    "advisor/coach.py", "advisor/events.py", "advisor/diagnostics.py", "advisor/trends.py", "advisor/answer.py", "advisor/facts.py", "advisor/runtime.py",
+    "advisor/coach.py", "advisor/events.py", "advisor/diagnostics.py", "advisor/trends.py", "advisor/playbook.py", "advisor/world.py", "advisor/answer.py", "advisor/facts.py", "advisor/runtime.py",
     "advisor/capture.py", "advisor/observation.py", "advisor/references.py", "advisor/ocr.ps1",
     "advisor/dialogue.py", "advisor/readiness.py", "advisor/materiel.py",
     "advisor/council.py", "advisor/front.py", "advisor/strategy.py",

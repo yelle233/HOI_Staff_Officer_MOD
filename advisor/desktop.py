@@ -134,9 +134,11 @@ class ModelPage:
         self.succeeded = None
         try:
             profile, options = draft(self.store, provider)
+            self.full_intel = self.store.full_intel_enabled()
         except ModelError:
             profile = Profile(PRESETS[provider].endpoint, next(iter(PRESETS[provider].models), ""), provider=provider)
             options = {"credential": False, "vision_model": "", "web": False}
+            self.full_intel = True
             self.status = UNREADABLE_TEXT
         self.endpoint = profile.endpoint
         self.model = profile.model
@@ -173,7 +175,8 @@ class ModelPage:
             return False
         try:
             self.store.save(self.profile(), self.key, vision_model=self.vision_model.strip() if vision else "",
-                            approved_endpoint=self.endpoint.strip() if vision else "", web=self.web)
+                            approved_endpoint=self.endpoint.strip() if vision else "", web=self.web,
+                            full_intel=self.full_intel)
             self.key = ""
             self.status = "已保存，并已设为当前模型。"
             self.succeeded = True

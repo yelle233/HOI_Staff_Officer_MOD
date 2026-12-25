@@ -31,6 +31,7 @@ from .playbook import CampaignCoach, audit_leaks, coach_nudges, select_playbook
 from .references import VERSION, Library, extra_topic
 from .settings import Store, read_percent
 from .transport import chat, loopback, normalize, warmup_tls
+from .world import WorldAtlas, WorldIntel
 
 PLUGIN_VERSION = "0.2.0"
 ALERT_INTERVAL = 10
@@ -640,7 +641,8 @@ def _collect_icons(game_dir):
 
 
 class Session:
-    def __init__(self, client, coach, focus, game_log, clock=time.monotonic, *, auto_alerts=False, llm_first=False):
+    def __init__(self, client, coach, focus, game_log, clock=time.monotonic, *, auto_alerts=False, llm_first=False,
+                 allow_full_intel=False):
         self.client = client
         self.coach = coach
         self._focus_factory = focus
@@ -652,6 +654,8 @@ class Session:
         self.focus = None
         self.desk = None
         self.labels = None
+        self.atlas = None
+        self.world_intel = None
         self.icons = {}
         self.pid = None
         self.encoding = "utf-8"
@@ -669,6 +673,7 @@ class Session:
         self.paused = True
         self.auto_alerts = auto_alerts
         self.llm_first = llm_first
+        self.allow_full_intel = allow_full_intel
         self.events = None
         self._capture_armed = False
         self._auto_probe = None
@@ -727,6 +732,8 @@ class Session:
         self.focus = self._focus_factory(self.game_dir) if self._focus_factory else None
         self.desk = Desk(self.game_dir)
         self.labels = _GameLabels(self.game_dir)
+        self.atlas = WorldAtlas(self.game_dir)
+        self.world_intel = WorldIntel(self._probe, self.atlas, self.clock)
         self.supported = status.get("supported") is True
         self.exe = exe
         self.close_capture()
@@ -1153,12 +1160,61 @@ class Session:
         add_rows(line_rows)
         return intel
 
+    def _full_intel_enabled(self):
+        if not self.allow_full_intel:
+            return False
+        fn = getattr(self.coach.store, "full_intel_enabled", None)
+        try:
+            return (fn() is True) if callable(fn) else False
+        except Exception:
+            return False
+
     def _answer_llm_first(self, raw, question, facts, frame, player, country, valid, campaign, line_rows=()):
         """Route every gameplay question directly to the LLM, supplying live country facts + local game intel."""
         if not campaign():
             return [], []
         self.campaign_coach.note_question(question, player)
         enriched = self._enrich_facts(facts, country, player)
+        world_used = False
+        if self._full_intel_enabled() and self.world_intel is not None:
+            focus_names = None
+            if self.focus is not None:
+                rules = getattr(self.focus, "_cached_rules", None)
+                if rules is None and hasattr(self.focus, "_rules"):
+                    try:
+                        rules = self.focus._rules
+                    except Exception:
+                        rules = None
+                if rules is not None and hasattr(rules, "names"):
+                    focus_names = rules.names
+            try:
+                world_data = self.world_intel.collect(question, player, country, enriched, focus_names=focus_names)
+            except Disconnected:
+                raise
+            except Exception:
+                world_data = {}
+            if world_data:
+                if world_data.get("game_date") and not enriched.get("game_date"):
+                    enriched["game_date"] = world_data["game_date"]
+                if world_data.get("game_year") is not None and enriched.get("game_year") is None:
+                    enriched["game_year"] = world_data["game_year"]
+                for key in ("world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics"):
+                    if world_data.get(key):
+                        enriched[key] = world_data[key]
+                        world_used = True
+                eq_map = world_data.get("global_variant_types")
+                if eq_map and country is not None and player:
+                    labels = self.labels or _GameLabels(self.game_dir)
+                    try:
+                        merged = dict(eq_map)
+                        merged.update(variant_types(country, player))
+                        amounts = {k: v for k, v in variants(country, player).items() if merged.get(k) is not None}
+                        if any("未识别型号" in r for r in enriched.get("mil_lines", ())):
+                            enriched["mil_lines"] = _extract_mil_lines(country, player, labels, merged, amounts)
+                        if any("未识别型号" in r for r in enriched.get("naval_lines", ())):
+                            enriched["naval_lines"] = _extract_naval_lines(country, player, labels, merged, amounts)
+                    except Exception:
+                        pass
         intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign, line_rows)
         if intel:
             enriched["local_intel"] = intel
@@ -1185,6 +1241,8 @@ class Session:
         if lines == [PRIVATE_REPLY]:
             return lines, []
         sources = [(ARMY, "依据：本国实时数据与AI综合分析")]
+        if world_used:
+            sources.append((ARMY, "依据：全图实时数据（国家/地区/海峡/机制）"))
         if intel:
             sources.append((ARMY, "依据：本机游戏规则补充"))
         return _model_lines(question, lines or []), sources
@@ -1447,6 +1505,8 @@ class Session:
         if self.desk is not None:
             self.desk.reset()
         self.campaign_coach.reset()
+        if self.world_intel is not None:
+            self.world_intel.reset()
         self.coach.reset()
         self.history.clear()
         self.more.clear()
@@ -1505,6 +1565,8 @@ class Session:
         self.alerts = Alerts()
         self._nudges = []
         self.campaign_coach.reset()
+        if self.world_intel is not None:
+            self.world_intel.reset()
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
@@ -1523,6 +1585,8 @@ class Session:
     def _clear(self):
         self.performance = Performance()
         self.campaign_coach.reset()
+        if self.world_intel is not None:
+            self.world_intel.reset()
         self.coach.reset()
         self.desk.reset()
         self._reset_visual()
@@ -1694,6 +1758,7 @@ class Session:
         focus = self.focus
         desk = self.desk
         labels = self.labels
+        atlas = self.atlas
 
         def _work():
             try:
@@ -1703,6 +1768,11 @@ class Session:
             if labels is not None:
                 try:
                     labels.load()
+                except Exception:
+                    pass
+            if atlas is not None:
+                try:
+                    atlas.load()
                 except Exception:
                     pass
             if focus is not None and hasattr(focus, "warmup"):
@@ -1776,7 +1846,7 @@ def run(*, stop=None, report=print):
     coach = Coach(store, send=chat)
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
     client = pipe_client.Client(pipe_client.PipeTransport())
-    session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True)
+    session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True, allow_full_intel=True)
     seen_game = False
     failures = 0
     last_hint = None
