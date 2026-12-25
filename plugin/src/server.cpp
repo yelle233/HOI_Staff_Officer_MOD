@@ -154,6 +154,13 @@ std::string Dispatch(const std::string& request) {
         if (!text::ActiveEvent(&json)) return Ok("");
         return Ok(json);
     }
+    if (cmd == "hotkey.set") {
+        if (!has(2)) return Err("usage: hotkey.set VK MODS");
+        unsigned vk = (unsigned)strtoul(f[1].c_str(), nullptr, 10);
+        unsigned mods = (unsigned)strtoul(f[2].c_str(), nullptr, 10);
+        if (!text::SetHotkey(vk, mods)) return Err("invalid hotkey");
+        return Ok("");
+    }
     if (cmd == "player") {
         if (!data::Ready()) return Err("data module unavailable");
         std::string tag, err;

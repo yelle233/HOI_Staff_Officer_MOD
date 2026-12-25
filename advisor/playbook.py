@@ -116,6 +116,69 @@ def _civ_only_1938(facts: dict) -> bool:
     return has_civ and not has_mil and (active_mil is None or active_mil < 25)
 
 
+def _parse_occ_resistance(item: str):
+    m = re.search(r"抵抗\s*(\d+(?:\.\d+)?)\s*%", item)
+    return float(m.group(1)) if m else None
+
+
+def timeline_checklist(tag: str | None, facts: dict, route: str | None = None) -> list[str]:
+    """Return concise phase-aware milestone checklist items marked [已完成] or [待补]."""
+    year = _int_or_none(facts.get("game_year"))
+    at_war = facts.get("at_war") is True
+    laws = [x for x in (facts.get("active_laws") or ()) if isinstance(x, str)]
+    mil = _int_or_none(facts.get("active_mil"))
+    docks = _int_or_none(facts.get("active_docks"))
+    divs = _int_or_none(facts.get("divisions"))
+    deficit = _int_or_none(facts.get("equipment_deficit"))
+    fuel = _int_or_none(facts.get("fuel_pct"))
+    idle_res = _int_or_none(facts.get("idle_research"))
+    pp = _int_or_none(facts.get("political_power"))
+    queue = [x for x in (facts.get("construction_queue") or ()) if isinstance(x, str)]
+    checks = []
+
+    if at_war:
+        phase = "战时"
+    elif year is not None and year >= 1938:
+        phase = "38民转军"
+    elif year is not None and year == 1937:
+        phase = "37发育"
+    else:
+        phase = "36开局"
+
+    if idle_res is not None:
+        checks.append(f"[{ '已完成' if idle_res == 0 else '待补' }]{phase}: 科研槽满载")
+
+    if tag == "GER" and isinstance(route, str) and "荷兰" in route:
+        if divs is not None:
+            checks.append(f"[{ '已完成' if divs >= 30 else '待补' }]早战荷兰: 师数≥30")
+        if pp is not None:
+            checks.append(f"[{ '已完成' if pp >= 50 else '待补' }]早战荷兰: 政治点够造宣称")
+    elif phase in ("36开局", "37发育"):
+        if laws:
+            done_econ = any(x in ("部分动员", "战时经济", "总动员") for x in laws)
+            checks.append(f"[{ '已完成' if done_econ else '待补' }]{phase}: 切部分动员/战时经济")
+        if queue and tag in ("GER", "SOV", "USA", "ENG", "FRA"):
+            has_civ = any("民用工厂" in r for r in queue)
+            checks.append(f"[{ '已完成' if has_civ else '待补' }]{phase}: 民工建造推进")
+    elif phase == "38民转军":
+        if queue:
+            has_mil = any("军用工厂" in r for r in queue)
+            checks.append(f"[{ '已完成' if has_mil else '待补' }]38民转军: 开始转建军工")
+        if mil is not None:
+            target = 25 if tag in ("GER", "SOV", "USA", "ENG") else 12
+            checks.append(f"[{ '已完成' if mil >= target else '待补' }]38备战: 在用军工≥{target}")
+        if deficit is not None:
+            checks.append(f"[{ '已完成' if deficit < 2000 else '待补' }]38备战: 装备缺口<2000")
+    else:  # 战时
+        if fuel is not None:
+            checks.append(f"[{ '已完成' if fuel >= 35 else '待补' }]战时: 燃料储备≥35%")
+        if deficit is not None:
+            checks.append(f"[{ '已完成' if deficit < 2500 else '待补' }]战时: 控住装备缺口")
+        if docks is not None and tag in ("GER", "ENG", "USA", "JAP", "ITA"):
+            checks.append(f"[{ '已完成' if docks >= 5 else '待补' }]战时: 保障船坞护航")
+    return checks[:3]
+
+
 def audit_leaks(facts: dict, active_event_title: str = "") -> list[str]:
     """Detect high-signal missed actions strictly from verified own-country facts."""
     leaks = []
@@ -140,6 +203,14 @@ def audit_leaks(facts: dict, active_event_title: str = "") -> list[str]:
         total = sum(v for v in shortages.values() if type(v) in (int, float) and v > 0)
         if total >= 8:
             leaks.append("产线资源缺口较大,先贸易补缺免得白亏产能")
+    occ_items = facts.get("occupation_summary")
+    if isinstance(occ_items, list):
+        for item in occ_items:
+            if isinstance(item, str):
+                pct = _parse_occ_resistance(item)
+                if pct is not None and pct >= 50:
+                    leaks.append("占领区抵抗已超50%,及时调高镇压法案")
+                    break
     return leaks[:3]
 
 
@@ -157,6 +228,14 @@ def coach_nudges(facts: dict, active_event_title: str = "") -> list[tuple[str, s
         nudges.append(("political_power", "政治点够150，可切部分动员/战时经济"))
     if _civ_only_1938(facts):
         nudges.append(("mil_factory", "已到38年，注意民转军补军工"))
+    occ_items = facts.get("occupation_summary")
+    if isinstance(occ_items, list):
+        for item in occ_items:
+            if isinstance(item, str):
+                pct = _parse_occ_resistance(item)
+                if pct is not None and pct >= 50:
+                    nudges.append(("army", f"占领区抵抗{round(pct)}%，及时调高镇压"))
+                    break
     return nudges
 
 
@@ -216,4 +295,7 @@ class CampaignCoach:
             if isinstance(text, str) and ("库存" in text or "缺口" in text) and "不足两次" not in text and "未读到" not in text:
                 items.append(f"装备趋势: {clean(text)[:32]}")
                 break
-        return items[:4]
+        for check in timeline_checklist(facts.get("tag"), facts, route=route):
+            if check not in items:
+                items.append(check)
+        return items[:6]

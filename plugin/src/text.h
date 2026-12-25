@@ -20,5 +20,6 @@ bool HookInput(HWND hwnd, HINSTANCE self);
 void OnFrame();
 bool TakeSubmit(const std::string& name, std::string* utf8);
 bool ActiveEvent(std::string* outJson);
+bool SetHotkey(unsigned vk, unsigned mods);
 
 }  // namespace text

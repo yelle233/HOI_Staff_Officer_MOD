@@ -8,8 +8,12 @@ from advisor.copilot.clausewitz import parse
 from advisor.world import (
     WorldAtlas,
     WorldIntel,
+    build_war_comparison,
     evaluate_straits,
     parse_adjacency_rules,
+    parse_global_air,
+    parse_global_equipments,
+    parse_global_templates,
     parse_own_relations,
     parse_provinces,
     parse_states,
@@ -238,3 +242,90 @@ def test_world_intel_collect_cache_and_reset(tmp_path):
     intel.reset()
     intel.collect("为什么我买不到橡胶", "GER", own, {"tag": "GER", "convoys": 120})
     assert len(calls) > first_count
+
+
+def test_parse_120_equipments_templates_and_air_bases(tmp_path):
+    game = _make_game(tmp_path)
+    atlas = WorldAtlas(game)
+    eq_map = parse_global_equipments(
+        'equipments = { convoy_1 = { id = { id = 1 type = 70 } creator = "GER" } '
+        'infantry_equipment_0 = { id = { id = 3 type = 70 } creator = "GER" } }'
+    )
+    assert eq_map[(70, 1)] == "convoy_1"
+    assert eq_map[(70, 3)] == "infantry_equipment_0"
+
+    tpl_map = parse_global_templates(
+        'division_templates = { '
+        'division_template = { id = { id = 444 type = 52 } name = "Inf" country = "GER" '
+        'regiments = { infantry = { x = 0 y = 0 } infantry = { x = 0 y = 1 } } '
+        'support = { engineer = { x = 0 y = 0 } } } '
+        'division_template = { id = { id = 1 type = 52 } name = "Enemy" country = "ENG" '
+        'regiments = { infantry = { x = 0 y = 0 } } } }',
+        "GER",
+    )
+    assert (52, 444) in tpl_map
+    assert (52, 1) not in tpl_map
+    regs, sup, _ = tpl_map[(52, 444)]
+    assert regs["infantry"] == 2 and sup["engineer"] == 1
+
+    air_lines = parse_global_air(
+        'strategic_air = { air_base = { state = 64 capacity = 200 countries = { country = "GER" } level = 1 } }',
+        atlas, player="GER",
+    )
+    assert any("1处(容量200)" in line for line in air_lines)
+
+
+def test_war_comparison_and_proactive_monitor_alerts(tmp_path):
+    game = _make_game(tmp_path)
+    atlas = WorldAtlas(game)
+    own_text = (
+        'at_war = no convoys = 100 num_ships = 30 '
+        'diplomacy = { active_relations = { HOL = { embargo = yes } } } '
+        'incoming_diplomatic_action = { act = { from = "ENG" type = "justify_wargoal" } } '
+        'occupation_status = { occupation = { POL = { resistance = 62 } } }'
+    )
+    own_block = parse(own_text)
+    eng_text = 'units = { division = { } division = { } } num_ships = 80 convoys = 300'
+    hol_text = 'units = { division = { } } num_ships = 12 convoys = 50'
+
+    def fake_probe(cmd, *args):
+        if cmd == "world.meta":
+            return '0.5\x1fdate="1938.03.01" country_tags={ GER HOL ENG } factions={ faction={ name="同盟国" leader="ENG" members={ ENG HOL } } }'
+        if cmd == "provinces":
+            return '0.5\x1fprovinces={ 4135={ controller=ENG } 9945={ controller=ENG } }'
+        if cmd == "states":
+            return (
+                '0.5\x1fstates={ '
+                '64={ owner=GER controller=GER buildings={ industrial_complex={ level=20 } arms_factory={ level=25 } dockyard={ level=10 } } } '
+                '118={ owner=ENG controller=ENG buildings={ industrial_complex={ level=30 } arms_factory={ level=20 } dockyard={ level=30 } } } '
+                '336={ owner=HOL controller=HOL buildings={ industrial_complex={ level=5 } arms_factory={ level=3 } dockyard={ level=2 } } } '
+                '}'
+            )
+        if cmd == "country.any":
+            return "0.5\x1f" + (eng_text if args[0] == "ENG" else hol_text)
+        return ""
+
+    t = [0.0]
+    intel = WorldIntel(fake_probe, atlas, clock=lambda: t[0])
+    own_facts = {"divisions": 40, "active_mil": 15, "active_docks": 5, "convoys": 100, "num_ships": 30,
+                 "equipment_deficit": 500, "fuel_pct": 25, "resource_shortage": {"rubber": 4}}
+    data = intel.collect("现在能打荷兰吗", "GER", own_block, own_facts)
+    cmp_lines = data.get("war_comparison", [])
+    assert any("师数对比" in s and "荷兰" in s for s in cmp_lines)
+    assert any("同盟国" in s for s in cmp_lines)
+    assert any("燃料仅25%" in s for s in cmp_lines)
+
+    alerts = intel.monitor_alerts("GER", own_block, own_facts)
+    bodies = [body for _, body in alerts]
+    assert any("禁运" in b for b in bodies)
+    assert any("邻国异动" in b for b in bodies)
+    assert any("闲置产能" in b for b in bodies)
+    assert any("高抵抗" in b for b in bodies)
+
+    # Second tick with sharp convoy plunge and deficit jump
+    t[0] = 5.0
+    own_facts2 = dict(own_facts, convoys=50, equipment_deficit=3000)
+    alerts2 = intel.monitor_alerts("GER", own_block, own_facts2)
+    bodies2 = [body for _, body in alerts2]
+    assert any("运输船骤降" in b for b in bodies2)
+    assert any("装备缺口骤增" in b for b in bodies2)

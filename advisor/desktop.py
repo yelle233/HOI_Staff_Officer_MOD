@@ -55,6 +55,10 @@ def main_action(action, running):
     }[action]
 
 
+def game_running():
+    return _modinstall().game_running()
+
+
 def draft(store, provider):
     preset = PRESETS[provider]
     profile = store.saved(provider) or Profile(preset.endpoint, next(iter(preset.models), ""), provider=provider)
@@ -105,7 +109,12 @@ class Runner:
 
     def _main(self, target, stop):
         try:
-            target(stop, lambda text: self.events.put(("message", text)))
+            report = lambda text: self.events.put(("message", text))
+            history = lambda text: self.events.put(("history", text))
+            try:
+                target(stop, report, history)
+            except TypeError:
+                target(stop, report)
         except Exception:
             self.events.put(("error", RUNTIME_ERROR))
         finally:

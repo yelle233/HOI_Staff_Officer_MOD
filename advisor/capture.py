@@ -122,11 +122,12 @@ class Frame:
 class _Win32:
     """Foreground window, its process path, the client render and the Alt+C state. Created on Windows only."""
 
-    def __init__(self):
+    def __init__(self, hotkey=(KEY_C, 1)):
         import ctypes
         from ctypes import wintypes as w
 
         self.ctypes, self.w = ctypes, w
+        self.hotkey = hotkey
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -163,8 +164,12 @@ class _Win32:
         return bool(self.user.GetAsyncKeyState(key) & 0x8000)
 
     def keys(self):
-        return {"alt_c": self._down(ALT) and self._down(KEY_C), "esc": self._down(ESC),
-                "lbutton": self._down(LBUTTON)}
+        vk, mods = self.hotkey
+        alt_ok = (self._down(ALT) == bool(mods & 1))
+        ctrl_ok = (self._down(0x11) == bool(mods & 2))
+        shift_ok = (self._down(0x10) == bool(mods & 4))
+        return {"alt_c": self._down(vk) and alt_ok and ctrl_ok and shift_ok,
+                "esc": self._down(ESC), "lbutton": self._down(LBUTTON)}
 
     def foreground(self):
         hwnd = self.user.GetForegroundWindow()
@@ -230,11 +235,12 @@ class _Win32:
 
 
 class Capture:
-    def __init__(self, pid, exe, backend=None, clock=time.monotonic, threaded=None):
+    def __init__(self, pid, exe, backend=None, clock=time.monotonic, threaded=None, hotkey=(KEY_C, 1)):
         if not ntpath.isabs(exe) or ntpath.basename(exe).lower() != "hoi4.exe":
             raise ValueError("capture needs the absolute path to hoi4.exe")
         self.pid, self.exe = pid, ntpath.normcase(ntpath.normpath(exe))
         self.backend, self.clock, self.threaded = backend, clock, threaded
+        self.hotkey = hotkey
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.epoch = 0
@@ -247,7 +253,7 @@ class Capture:
 
     def __enter__(self):
         if self.backend is None and sys.platform == "win32":
-            self.backend = _Win32()
+            self.backend = _Win32(hotkey=self.hotkey)
         if self.threaded is None:
             self.threaded = self.backend is not None
         self.stop.clear()
@@ -307,12 +313,12 @@ class Capture:
                      client_height=height)
 
     def _input_click(self, hwnd):
-        """Only the default 1x edit box after capture, and only before take: panel (10,-590), field (16,416), box (8,6)."""
+        """Only the default 1x edit box after capture, and only before take: panel (10,-606), field (16,448), box (8,6)."""
         if not self.frame or not self.frame.client_height:
             return False
         point = self.backend.cursor(hwnd)
         height, self.frame.client_height = self.frame.client_height, None
-        return bool(point and height >= 590 and 34 <= point[0] < 406 and height - 168 <= point[1] < height - 146)
+        return bool(point and height >= 606 and 34 <= point[0] < 406 and height - 152 <= point[1] < height - 130)
 
     def _step(self):
         now = self.clock()

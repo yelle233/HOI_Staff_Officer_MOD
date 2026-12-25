@@ -42,8 +42,8 @@ guiTypes = {
 	containerWindowType = {
 		name = "ai_advisor_window"
 		orientation = LOWER_LEFT
-		position = { x = 10 y = -590 }
-		size = { width = 420 height = 490 }
+		position = { x = 10 y = -606 }
+		size = { width = 420 height = 506 }
 		moveable = yes
 
 		background = {
@@ -69,6 +69,23 @@ guiTypes = {
 		}
 
 		containerWindowType = {
+			name = "ai_advisor_cmd_holder"
+			position = { x = 418 y = 4 }
+			size = { width = 1 height = 1 }
+			clipping = yes
+
+			instantTextBoxType = {
+				name = "ai_advisor_cmd_bridge"
+				position = { x = 0 y = 0 }
+				text = "AI_ADVISOR_CMD_VIEW"
+				font = "hoi_16mbs"
+				maxWidth = 1
+				maxHeight = 1
+				alwaystransparent = yes
+			}
+		}
+
+		containerWindowType = {
 			name = "ai_advisor_log_container"
 			position = { x = 16 y = 44 }
 			size = { width = 394 height = 340 }
@@ -90,9 +107,85 @@ guiTypes = {
 			}
 		}
 
+		buttonType = {
+			name = "ai_advisor_quick_1"
+			position = { x = 16 y = 388 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = ""
+			buttonFont = "hoi_16mbs"
+			pdx_tooltip = "AI_ADVISOR_Q1_TIP"
+		}
+		instantTextBoxType = {
+			name = "ai_advisor_quick_1_label"
+			position = { x = 16 y = 394 }
+			text = "AI_ADVISOR_Q1"
+			font = "hoi_16mbs"
+			maxWidth = 94
+			maxHeight = 20
+			format = center
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "ai_advisor_quick_2"
+			position = { x = 114 y = 388 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = ""
+			buttonFont = "hoi_16mbs"
+			pdx_tooltip = "AI_ADVISOR_Q2_TIP"
+		}
+		instantTextBoxType = {
+			name = "ai_advisor_quick_2_label"
+			position = { x = 114 y = 394 }
+			text = "AI_ADVISOR_Q2"
+			font = "hoi_16mbs"
+			maxWidth = 94
+			maxHeight = 20
+			format = center
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "ai_advisor_quick_3"
+			position = { x = 212 y = 388 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = ""
+			buttonFont = "hoi_16mbs"
+			pdx_tooltip = "AI_ADVISOR_Q3_TIP"
+		}
+		instantTextBoxType = {
+			name = "ai_advisor_quick_3_label"
+			position = { x = 212 y = 394 }
+			text = "AI_ADVISOR_Q3"
+			font = "hoi_16mbs"
+			maxWidth = 94
+			maxHeight = 20
+			format = center
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "ai_advisor_quick_4"
+			position = { x = 310 y = 388 }
+			quadTextureSprite = "GFX_button_94x31"
+			buttonText = ""
+			buttonFont = "hoi_16mbs"
+			pdx_tooltip = "AI_ADVISOR_Q4_TIP"
+		}
+		instantTextBoxType = {
+			name = "ai_advisor_quick_4_label"
+			position = { x = 310 y = 394 }
+			text = "AI_ADVISOR_Q4"
+			font = "hoi_16mbs"
+			maxWidth = 94
+			maxHeight = 20
+			format = center
+			alwaystransparent = yes
+		}
+
 		instantTextBoxType = {
 			name = "ai_advisor_status"
-			position = { x = 16 y = 392 }
+			position = { x = 16 y = 424 }
 			text = "AI_ADVISOR_STATUS_VIEW"
 			font = "hoi_16mbs"
 			maxWidth = 388
@@ -101,7 +194,7 @@ guiTypes = {
 
 		containerWindowType = {
 			name = "ai_advisor_input_frame"
-			position = { x = 16 y = 416 }
+			position = { x = 16 y = 448 }
 			size = { width = 388 height = 34 }
 			background = {
 				name = "Background"

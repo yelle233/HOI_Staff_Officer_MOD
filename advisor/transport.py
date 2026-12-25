@@ -247,3 +247,136 @@ def chat(profile: Profile, key: str, messages: list[dict]) -> str:
                 client.close()
             except OSError:
                 pass
+
+
+def _parse_sse_chunk(raw_line: bytes):
+    """Parse one SSE line. Returns (delta_text, done, error_code_or_None)."""
+    try:
+        text = raw_line.decode("utf-8", "replace").strip()
+    except Exception:
+        return "", False, None
+    if not text.startswith("data:"):
+        return "", False, None
+    data_str = text[5:].strip()
+    if data_str == "[DONE]":
+        return "", True, None
+    if not data_str:
+        return "", False, None
+    try:
+        data = json.loads(data_str)
+    except (ValueError, RecursionError):
+        return "", False, None
+    if not isinstance(data, dict):
+        return "", False, None
+    if data.get("error") or ("code" in data and "choices" not in data):
+        return "", True, _provider_error(200, str(data)).code
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return "", False, None
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        return "", False, None
+    if choice.get("finish_reason") == "content_filter":
+        return "", True, "refusal"
+    delta = choice.get("delta")
+    if isinstance(delta, dict):
+        if delta.get("refusal"):
+            return "", True, "refusal"
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            return content, False, None
+    return "", False, None
+
+
+def chat_stream(profile: Profile, key: str, messages: list[dict], on_chunk=None) -> str:
+    """Streaming Chat Completions request (SSE with graceful JSON fallback)."""
+    profile = normalize(profile)
+    check_key(key)
+    url = urlsplit(profile.endpoint)
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    try:
+        payload = json.dumps({"model": profile.model, "messages": messages, "stream": True}).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        raise ModelError("config") from None
+    client, from_pool = _checkout(url.scheme, url.netloc, TIMEOUT)
+    reusable = False
+    try:
+        try:
+            client.request("POST", url.path + CHAT_PATH, payload, headers)
+            response = client.getresponse()
+        except (RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            if not from_pool:
+                raise
+            try:
+                client.close()
+            except OSError:
+                pass
+            if url.scheme == "https":
+                client = HTTPSConnection(url.netloc, timeout=TIMEOUT, context=_ssl_context())
+            else:
+                client = HTTPConnection(url.netloc, timeout=TIMEOUT)
+            from_pool = False
+            client.request("POST", url.path + CHAT_PATH, payload, headers)
+            response = client.getresponse()
+        with response:
+            if 300 <= response.status < 400:
+                raise ModelError("provider")
+            if not 200 <= response.status < 300:
+                body = response.read(MAX_RESPONSE + 1)
+                detail = response.reason + " " + body.decode("utf-8", "replace")
+                raise _provider_error(response.status, detail)
+            ctype = (response.getheader("Content-Type") or "").lower()
+            if "text/event-stream" not in ctype:
+                expected = response.length
+                if expected is not None and expected > MAX_RESPONSE:
+                    raise ModelError("malformed")
+                body = response.read(MAX_RESPONSE + 1)
+                if len(body) > MAX_RESPONSE or (expected is not None and len(body) != expected):
+                    raise ModelError("malformed")
+                reusable = response.version == 11 and not response.will_close
+                return _answer(body)
+            parts = []
+            total = 0
+            while True:
+                line = response.readline(65536)
+                if not line:
+                    break
+                total += len(line)
+                if total > MAX_RESPONSE:
+                    raise ModelError("malformed")
+                delta, done, err_code = _parse_sse_chunk(line)
+                if err_code:
+                    raise ModelError(err_code)
+                if delta:
+                    parts.append(delta)
+                    if callable(on_chunk):
+                        try:
+                            on_chunk("".join(parts))
+                        except Exception:
+                            pass
+                if done:
+                    break
+            full = "".join(parts).strip()
+            if not full:
+                raise ModelError("malformed")
+            try:
+                full.encode("utf-8")
+            except UnicodeError:
+                raise ModelError("malformed") from None
+            return full
+    except TimeoutError:
+        raise ModelError("timeout") from None
+    except IncompleteRead:
+        raise ModelError("malformed") from None
+    except (HTTPException, OSError):
+        raise ModelError("network") from None
+    finally:
+        if reusable:
+            _checkin(url.scheme, url.netloc, client)
+        else:
+            try:
+                client.close()
+            except OSError:
+                pass

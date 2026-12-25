@@ -206,6 +206,7 @@ _DOCTRINE_RE = re.compile(r"学说|陆战学说|海战学说|空战学说")
 _PEACE_RE = re.compile(r"和谈|和平会议|割地|战后|吞并|傀儡")
 _EQUIP_RE = re.compile(r"装备|型号|变体|库存|缺口|产线|军工|船坞")
 _TEMPLATE_RE = re.compile(r"编制|模板|师|宽度|\bwidth\b|配比|营连")
+_WAR_COMPARE_RE = re.compile(r"能打|打不打|能不能打|早战|宣战|进攻|对比|打得过|胜算|实力|军力|开战|突袭|入侵|闪击|攻打")
 
 _RAW_TAG_TOKEN = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{2})(?![A-Za-z0-9])")
 _NON_COUNTRY_TOKENS = frozenset({"CAS", "NAV", "TAC", "STR", "SPA", "SPR", "MOD", "DLC", "API", "LLM", "PDF", "CSV", "FPS", "OCR", "PNG", "GUI", "RGB", "HEX", "UTF", "URL", "MIC", "MIO", "ORG", "DEF", "ATT", "MAN"})
@@ -648,7 +649,7 @@ def parse_states(text):
 
 
 def parse_own_relations(own_country, player, factions=()):
-    """Extract own bilateral diplomatic relations (wars, allies, trade, embargo, wargoals)."""
+    """Extract own bilateral diplomatic relations (wars, allies, trade, embargo, wargoals, incoming threats)."""
     rel = {
         "wars": set(),
         "allies": set(),
@@ -656,7 +657,9 @@ def parse_own_relations(own_country, player, factions=()):
         "guarantees": set(),
         "puppets": set(),
         "wargoals": set(),
+        "incoming_wargoals": set(),
         "trades": {},
+        "attitudes": {},
     }
     if player:
         for fac in factions or ():
@@ -679,14 +682,22 @@ def parse_own_relations(own_country, player, factions=()):
                 rel["wars"].add(key)
             if child.get("military_access") == "yes" or child.get("ally") == "yes" or child.get("in_faction") == "yes":
                 rel["allies"].add(key)
-            if child.get("embargo") == "yes":
+            if child.get("embargo") == "yes" or child.get("embargoed") == "yes":
                 rel["embargoes"].add(key)
-            if child.get("guarantee") == "yes":
+            if child.get("guarantee") == "yes" or child.get("is_guaranteeing") == "yes":
                 rel["guarantees"].add(key)
             if child.get("puppet") == "yes" or child.get("subject") == "yes":
                 rel["puppets"].add(key)
-            if child.get("is_wargoal") == "yes" or child.block("justifying_wargoal") is not None:
+            if (child.get("is_wargoal") == "yes" or child.get("has_wargoal") == "yes"
+                    or child.block("justifying_wargoal") is not None
+                    or child.block("justify_war_goal") is not None
+                    or child.block("wargoal") is not None):
                 rel["wargoals"].add(key)
+            att = child.get("attitude")
+            if isinstance(att, str) and att:
+                rel["attitudes"][key] = att
+                if att == "attitude_hostile" and child.get("war") != "yes":
+                    rel["incoming_wargoals"]  # kept separate; only explicit wargoals mark threats
             trade = child.block("trade")
             if trade is not None:
                 tmap = {}
@@ -695,6 +706,19 @@ def parse_own_relations(own_country, player, factions=()):
                         tmap[e.key] = round(e.value, 1)
                 if tmap:
                     rel["trades"][key] = tmap
+    incoming = own_country.block("incoming_diplomatic_action")
+    if incoming is not None:
+        for entry in incoming.entries():
+            if not isinstance(entry.value, Block):
+                continue
+            blk = entry.value
+            sender = blk.get("from") or blk.get("sender") or blk.get("country") or blk.get("tag")
+            kind = str(blk.get("type") or blk.get("action") or entry.key or "").lower()
+            if isinstance(sender, str) and TAG.fullmatch(sender) and sender != player:
+                if "wargoal" in kind or "justify" in kind or "war" in kind:
+                    rel["incoming_wargoals"].add(sender)
+                elif "embargo" in kind:
+                    rel["embargoes"].add(sender)
     return rel
 
 
@@ -875,25 +899,46 @@ def parse_global_combat(text, player, atlas):
     return [f"全局进行中战斗: {len(land)}处(含本国{own}处)"]
 
 
-def parse_global_air(text, atlas):
+def parse_global_air(text, atlas, player=None):
     root = _parse_block(text)
     if root is None:
         return []
     holder = root.block("strategic_air") or root
     active = []
+    own_bases = 0
+    own_cap = 0
     for key, b in holder.children():
+        if key == "air_base" and isinstance(b, Block):
+            if player:
+                countries_blk = b.block("countries")
+                if countries_blk is not None:
+                    if countries_blk.get("country") == player:
+                        own_bases += 1
+                        cap = b.get("capacity")
+                        if _num(cap) and cap > 0:
+                            own_cap += int(cap)
+                    else:
+                        for _, cb in countries_blk.children():
+                            if isinstance(cb, Block) and cb.get("country") == player:
+                                own_bases += 1
+                                cap = b.get("capacity")
+                                if _num(cap) and cap > 0:
+                                    own_cap += int(cap)
+                                break
+            continue
         if not key or not key.isdecimal():
             continue
         rid = int(key)
-        cnt = 0
-        for sub in b.blocks("air_wing"):
-            cnt += 1
+        cnt = len(b.blocks("air_wing"))
         if cnt:
             active.append((cnt, f"{atlas.region_name(rid)}({cnt}队)"))
-    if not active:
-        return []
-    active.sort(reverse=True)
-    return ["空域活跃: " + "、".join(item for _, item in active[:4])]
+    out = []
+    if own_bases:
+        out.append(f"本国活跃空军基地: {own_bases}处(容量{own_cap})")
+    if active:
+        active.sort(reverse=True)
+        out.append("空域活跃: " + "、".join(item for _, item in active[:4]))
+    return out
 
 
 def parse_global_supply(text):
@@ -936,21 +981,231 @@ def parse_global_weather(text, atlas):
 
 
 def parse_global_equipments(text):
-    """Build global equipment variant_index -> equipment type token map."""
+    """Build global equipment variant_index -> equipment type token map.
+
+    Real HOI4 1.20.2.1 format:
+        equipments = { convoy_1 = { id = { id = 1 type = 70 } ... } ... }
+    Keys use (vtype, vid) to match materiel._ref()'s (kind, raw) tuple order.
+    """
     root = _parse_block(text)
     mapping = {}
     if root is None:
         return mapping
     holder = root.block("equipments") or root
-    for _, block in holder.children():
+    for key, block in holder.children():
+        eq_type = key if isinstance(key, str) and key and key != "equipment" else block.get("type")
+        if not isinstance(eq_type, str) or not eq_type:
+            continue
         id_blk = block.block("id")
-        eq_type = block.get("type")
-        if id_blk is not None and isinstance(eq_type, str) and eq_type:
+        if id_blk is not None:
             vid = id_blk.get("id")
             vtype = id_blk.get("type")
             if type(vid) is int and type(vtype) is int:
-                mapping[(vid, vtype)] = eq_type
+                mapping[(vtype, vid)] = eq_type
+        else:
+            raw_id = block.get("id")
+            if type(raw_id) is int and raw_id >= 0:
+                mapping[(None, raw_id)] = eq_type
     return mapping
+
+
+def _count_template_children(block):
+    if not isinstance(block, Block):
+        return Counter()
+    counts = Counter()
+    for e in block.entries():
+        if e.key is not None and isinstance(e.value, Block) and e.operator == "=":
+            counts[e.key] += 1
+    return counts
+
+
+def parse_global_templates(text, player):
+    """Parse world.section templates strictly for the player's own country.
+
+    Returns dict[(vtype, vid), (regiments_counter, support_counter, template_name_or_None)].
+    """
+    root = _parse_block(text)
+    out = {}
+    if root is None or not isinstance(player, str) or not TAG.fullmatch(player):
+        return out
+    holder = root.block("division_templates") or root
+    blocks = holder.blocks("division_template")
+    if not blocks:
+        blocks = [b for _, b in holder.children() if isinstance(b, Block)]
+    for blk in blocks:
+        owner = blk.get("country")
+        orig = blk.get("original_tag")
+        if owner != player and (owner is not None or orig != player):
+            continue
+        id_blk = blk.block("id")
+        key = None
+        if id_blk is not None:
+            vid = id_blk.get("id")
+            vtype = id_blk.get("type")
+            if type(vid) is int and type(vtype) is int:
+                key = (vtype, vid)
+        else:
+            raw_id = blk.get("id")
+            if type(raw_id) is int and raw_id >= 0:
+                key = (None, raw_id)
+        if key is None:
+            continue
+        name = _safe_str(blk.get("name"), 24) if isinstance(blk.get("name"), str) else None
+        regs = _count_template_children(blk.block("regiments"))
+        sup = _count_template_children(blk.block("support"))
+        if regs or sup:
+            out[key] = (regs, sup, name or None)
+    return out
+
+
+def _country_quick_stats(tag, text, state_agg):
+    """Extract numeric (divisions, civ, mil, docks, ships, convoys, fuel_pct, guarantors) from a raw country block."""
+    stats = {
+        "tag": tag,
+        "divisions": None,
+        "civ": 0,
+        "mil": 0,
+        "docks": 0,
+        "ships": None,
+        "convoys": None,
+        "fuel_pct": None,
+        "guarantors": set(),
+    }
+    sa = (state_agg or {}).get(tag)
+    if sa:
+        stats["civ"] = int(sa.get("civ", 0))
+        stats["mil"] = int(sa.get("mil", 0))
+        stats["docks"] = int(sa.get("docks", 0))
+    country = _parse_block(text) if text else None
+    if country is None:
+        return stats
+    entries = country.entries()
+    if len(entries) == 1 and entries[0].operator == "=" and isinstance(entries[0].value, Block):
+        country = entries[0].value
+    units = country.block("units")
+    if units is not None:
+        stats["divisions"] = len(units.blocks("division"))
+    ships = country.get("num_ships")
+    if _num(ships) and ships >= 0:
+        stats["ships"] = int(ships)
+    convoys = country.get("convoys")
+    if _num(convoys) and convoys >= 0:
+        stats["convoys"] = int(convoys)
+    fuel = country.block("fuel_status")
+    if fuel is not None:
+        fv, fm = fuel.get("fuel"), fuel.get("max_fuel")
+        if _num(fv) and _num(fm) and fm > 0:
+            stats["fuel_pct"] = round(fv / fm * 100, 1)
+    if not sa:
+        prod = country.block("production")
+        if prod is not None:
+            stats["mil"] = int(sum(l.get("active_factories") for l in prod.blocks("military_lines") if _num(l.get("active_factories"))))
+            stats["docks"] = int(sum(l.get("active_factories") for l in prod.blocks("naval_lines") if _num(l.get("active_factories"))))
+    for hkey in ("diplomacy", "relations"):
+        holder = country.block(hkey)
+        if holder is None:
+            continue
+        sub = holder.block("active_relations") or holder
+        for otag, child in sub.children():
+            if otag and TAG.fullmatch(otag) and otag != tag:
+                if child.get("guaranteed_by") == "yes" or child.get("has_guarantee") == "yes":
+                    stats["guarantors"].add(otag)
+    return stats
+
+
+def build_war_comparison(player, own_facts, target_tag, get_country, state_agg, factions, strait_eval, atlas):
+    """Build concise pre-war force & industry comparison lines against target_tag (+ faction/guarantors)."""
+    if not player or not target_tag or target_tag == player:
+        return []
+    target_raw = get_country(target_tag)
+    if not target_raw:
+        return []
+    tgt = _country_quick_stats(target_tag, target_raw, state_agg)
+    target_name = atlas.country_name(target_tag)
+    own_name = atlas.country_name(player)
+
+    fac_allies = []
+    fac_name = ""
+    for fac in factions or ():
+        members = fac.get("members") or ()
+        if target_tag in members:
+            fac_name = fac.get("name") or "敌对阵营"
+            fac_allies = [m for m in members if m != target_tag and m != player][:4]
+            break
+
+    ally_div = 0
+    ally_civ = ally_mil = ally_docks = 0
+    ally_ships = 0
+    has_ally_div = False
+    for mtag in fac_allies:
+        mraw = get_country(mtag)
+        ms = _country_quick_stats(mtag, mraw, state_agg)
+        if ms["divisions"] is not None:
+            ally_div += ms["divisions"]
+            has_ally_div = True
+        ally_civ += ms["civ"]
+        ally_mil += ms["mil"]
+        ally_docks += ms["docks"]
+        if ms["ships"] is not None:
+            ally_ships += ms["ships"]
+
+    own_sa = (state_agg or {}).get(player)
+    own_civ = int(own_sa["civ"]) if own_sa else None
+    own_mil = int(own_sa["mil"]) if own_sa else (int(own_facts["active_mil"]) if _num(own_facts.get("active_mil")) else None)
+    own_docks = int(own_sa["docks"]) if own_sa else (int(own_facts["active_docks"]) if _num(own_facts.get("active_docks")) else None)
+    own_div = int(own_facts["divisions"]) if _num(own_facts.get("divisions")) else None
+    own_ships = int(own_facts["num_ships"]) if _num(own_facts.get("num_ships")) else None
+    own_conv = int(own_facts["convoys"]) if _num(own_facts.get("convoys")) else None
+
+    lines = []
+    if own_div is not None and tgt["divisions"] is not None:
+        line = f"师数对比: {own_name}{own_div}师 vs {target_name}{tgt['divisions']}师"
+        if has_ally_div:
+            line += f"(含阵营共{tgt['divisions'] + ally_div}师)"
+        lines.append(line[:110])
+
+    own_ind = (f"民{own_civ}" if own_civ is not None else "民?") + (
+        f"军{own_mil}" if own_mil is not None else "军?"
+    ) + (f"坞{own_docks}" if own_docks is not None else "坞?")
+    tgt_ind = f"民{tgt['civ']}军{tgt['mil']}坞{tgt['docks']}"
+    if fac_allies and (ally_civ or ally_mil or ally_docks):
+        tgt_ind += f"(含阵营民{tgt['civ']+ally_civ}军{tgt['mil']+ally_mil}坞{tgt['docks']+ally_docks})"
+    lines.append(f"工业对比: {own_name}{own_ind} vs {target_name}{tgt_ind}"[:110])
+
+    if own_ships is not None or tgt["ships"] is not None:
+        o_s = f"{own_ships}舰" if own_ships is not None else "舰未知"
+        t_s = f"{tgt['ships']}舰" if tgt["ships"] is not None else "舰未知"
+        if ally_ships and tgt["ships"] is not None:
+            t_s += f"(含阵营{tgt['ships']+ally_ships}舰)"
+        if own_conv is not None or tgt["convoys"] is not None:
+            o_c = f"/{own_conv}运" if own_conv is not None else ""
+            t_c = f"/{tgt['convoys']}运" if tgt["convoys"] is not None else ""
+        else:
+            o_c = t_c = ""
+        lines.append(f"海运对比: {own_name}{o_s}{o_c} vs {target_name}{t_s}{t_c}"[:110])
+
+    if fac_allies:
+        mem_txt = "、".join(atlas.country_name(m) for m in fac_allies[:3])
+        lines.append(f"阵营预警: {target_name}属[{fac_name}], 盟友含{mem_txt}"[:110])
+    if tgt["guarantors"]:
+        g_txt = "、".join(atlas.country_name(g) for g in sorted(tgt["guarantors"])[:3])
+        lines.append(f"独立保障预警: {target_name}受{g_txt}保障,宣战会卷入"[:110])
+
+    blocked = [s["label"] for s in (strait_eval or ()) if s.get("blocked")]
+    weak = []
+    if _num(own_facts.get("fuel_pct")) and own_facts["fuel_pct"] < 35:
+        weak.append(f"燃料仅{own_facts['fuel_pct']}%")
+    if _num(own_facts.get("supply_min_pct")) and own_facts["supply_min_pct"] < 60:
+        weak.append(f"最低补给{own_facts['supply_min_pct']}%")
+    if _num(own_facts.get("equipment_deficit")) and own_facts["equipment_deficit"] >= 1500:
+        weak.append(f"装备缺口{int(own_facts['equipment_deficit'])}")
+    if isinstance(own_facts.get("resource_shortage"), dict) and own_facts["resource_shortage"]:
+        weak.append("产线缺资源")
+    if blocked:
+        weak.append(f"海峡受阻({'/'.join(blocked[:2])})")
+    if weak:
+        lines.append("战前短板: " + "、".join(weak)[:100])
+    return lines[:6]
 
 
 def parse_global_section_generic(name, text):
@@ -986,6 +1241,8 @@ class WorldIntel:
         self._state_cache = (None, None)
         self._country_cache = {}
         self._section_cache = {}
+        self._prev_convoys = (None, None)
+        self._prev_deficit = (None, None)
 
     def _get_meta(self, now):
         ts, data = self._meta_cache
@@ -1219,7 +1476,7 @@ class WorldIntel:
         if _COMBAT_RE.search(q):
             mechanics.extend(parse_global_combat(self._get_section("combat", now), player, self._atlas))
         if _AIR_RE.search(q):
-            mechanics.extend(parse_global_air(self._get_section("air", now), self._atlas))
+            mechanics.extend(parse_global_air(self._get_section("air", now), self._atlas, player=player))
         if _SUPPLY_RE.search(q):
             mechanics.extend(parse_global_supply(self._get_section("supply", now)))
         if _WEATHER_RE.search(q):
@@ -1237,15 +1494,132 @@ class WorldIntel:
         if mechanics:
             out["world_mechanics"] = mechanics[:8]
 
-        # Global equipment variant lookup to enrich own production lines if needed.
+        # Pre-war comprehensive enemy comparison when user asks if/how to fight a target country.
+        if _WAR_COMPARE_RE.search(q) and targets:
+            cmp_lines = build_war_comparison(
+                player, own_facts, targets[0],
+                lambda t: self._get_country(t, now),
+                state_agg, factions, strait_eval, self._atlas,
+            )
+            if cmp_lines:
+                out["war_comparison"] = cmp_lines
+
+        # Global equipment variant lookup to enrich own production lines and stockpile if needed.
         has_unknown_line = any(
             isinstance(row, str) and "未识别型号" in row
             for field in ("mil_lines", "naval_lines")
             for row in (own_facts.get(field) or ())
         )
-        if has_unknown_line or _EQUIP_RE.search(q):
+        missing_stock = not own_facts.get("equipment_stock")
+        if has_unknown_line or missing_stock or _EQUIP_RE.search(q):
             eq_types = parse_global_equipments(self._get_section("equipments", now))
             if eq_types:
                 out["global_variant_types"] = eq_types
 
+        # Global division templates to resolve own 1.20.2.1 division_template_id references.
+        if (not own_facts.get("army_composition") or _TEMPLATE_RE.search(q)) and player:
+            tpl_map = parse_global_templates(self._get_section("templates", now), player)
+            if tpl_map:
+                out["global_templates"] = tpl_map
+
         return out
+
+    def monitor_alerts(self, player, own_country, own_facts):
+        """Proactive read-only full-map alert scan for HUD bubbles (strait block, embargo, wargoals, idle IC, resistance)."""
+        if not player:
+            return []
+        now = self._clock()
+        alerts = []
+        meta = self._get_meta(now)
+        factions = meta["factions"] if meta else ()
+        global_flags = meta["global_flags"] if meta else set()
+        relations = parse_own_relations(own_country, player, factions)
+
+        # 1. Blocked/contested/disabled strait impacting trade.
+        has_trade_pressure = (
+            own_facts.get("at_war") is True
+            or bool(own_facts.get("resource_shortage"))
+            or bool(relations["trades"])
+        )
+        if has_trade_pressure:
+            rules = self._atlas.strait_rules()
+            strait_provs = self._atlas.strait_province_ids()
+            provs_map = self._get_provinces(strait_provs, now) if strait_provs else {}
+            for item in evaluate_straits(rules, provs_map, global_flags, player, relations, self._atlas):
+                if item["blocked"] and not item["perms"]["trade"]:
+                    status_cn = _STATUS_CN.get(item["status"], item["status"])
+                    alerts.append(("supply", f"海峡受阻：{item['label']}{status_cn}，影响海路贸易"))
+                    break
+
+        # 2. Active trade embargoes.
+        if relations["embargoes"]:
+            names = "、".join(self._atlas.country_name(t) for t in sorted(relations["embargoes"])[:2])
+            alerts.append(("civ_factory", f"贸易禁运：{names}对你禁运，注意替换进口源"))
+
+        # 3. Sharp convoy drop / critically low convoys.
+        convoys = own_facts.get("convoys")
+        if _num(convoys) and convoys >= 0:
+            prev_p, prev_c = self._prev_convoys
+            if prev_p == player and prev_c is not None:
+                drop = prev_c - convoys
+                if drop >= 20 and prev_c > 0 and drop / prev_c >= 0.25:
+                    alerts.append(("supply", f"运输船骤降：仅剩{int(convoys)}艘，注意护航或减海运"))
+                elif convoys < 15 and has_trade_pressure:
+                    alerts.append(("supply", f"运输船紧缺：仅剩{int(convoys)}艘，海运受限"))
+            elif convoys < 15 and has_trade_pressure:
+                alerts.append(("supply", f"运输船紧缺：仅剩{int(convoys)}艘，海运受限"))
+            self._prev_convoys = (player, convoys)
+
+        # 4. Incoming wargoal / justification threats.
+        if relations["incoming_wargoals"]:
+            names = "、".join(self._atlas.country_name(t) for t in sorted(relations["incoming_wargoals"])[:2])
+            alerts.append(("army", f"邻国异动：{names}正对你准备宣称/有战争目标"))
+
+        # 5. Idle military factories / dockyards compared to live controlled state totals.
+        states_map, state_agg = self._get_states(now)
+        own_sa = state_agg.get(player) if state_agg else None
+        if own_sa:
+            active_mil = own_facts.get("active_mil")
+            active_docks = own_facts.get("active_docks")
+            idle_mil = int(own_sa["mil"] - active_mil) if _num(active_mil) else 0
+            idle_docks = int(own_sa["docks"] - active_docks) if _num(active_docks) else 0
+            if idle_mil >= 3 or idle_docks >= 2:
+                parts = []
+                if idle_mil >= 3:
+                    parts.append(f"{idle_mil}座军工")
+                if idle_docks >= 2:
+                    parts.append(f"{idle_docks}座船坞")
+                alerts.append(("mil_factory", f"闲置产能：约{'/'.join(parts)}未分配产线"))
+
+        # 6. High occupation resistance (>= 50%) from own occupation_status or states map.
+        res_hit = None
+        if own_country is not None:
+            occ = own_country.block("occupation_status")
+            occ_map = occ.block("occupation") if occ is not None else None
+            if occ_map is not None:
+                for otag, ob in occ_map.children():
+                    rv = ob.get("resistance")
+                    if _num(rv):
+                        pct = round(rv * 100, 1) if 0 < rv <= 1 else round(rv, 1)
+                        if 50 <= pct <= 100:
+                            res_hit = (self._atlas.country_name(otag) if TAG.fullmatch(otag or "") else str(otag), pct)
+                            break
+        if res_hit is None and states_map:
+            for sid, st in states_map.items():
+                if st.get("controller") == player and st.get("owner") != player:
+                    pct = st.get("resistance")
+                    if _num(pct) and 50 <= pct <= 100:
+                        res_hit = (self._atlas.state_name(sid), pct)
+                        break
+        if res_hit is not None:
+            alerts.append(("army", f"占领区高抵抗：{res_hit[0]}抵抗{round(res_hit[1])}%，尽快调高镇压"))
+
+        # 7. Sudden equipment deficit jump (+2000 or more).
+        deficit = own_facts.get("equipment_deficit")
+        if _num(deficit) and deficit >= 0:
+            prev_p, prev_d = self._prev_deficit
+            if prev_p == player and prev_d is not None and (deficit - prev_d) >= 2000:
+                alerts.append(("army", f"装备缺口骤增+{int(deficit - prev_d)}，检查前线损耗与产线"))
+            self._prev_deficit = (player, deficit)
+
+        return alerts[:6]

@@ -1,6 +1,6 @@
 import json
 
-from advisor.playbook import CampaignCoach, audit_leaks, coach_nudges, select_playbook
+from advisor.playbook import CampaignCoach, audit_leaks, coach_nudges, select_playbook, timeline_checklist
 
 
 def test_select_playbook_covers_majors_minor_fallback_and_topics():
@@ -73,3 +73,22 @@ def test_audit_leaks_and_nudges_never_treat_missing_as_zero():
     # PP >= 300 leak when already on war economy
     high_pp = {"political_power": 350, "active_laws": ["战时经济"]}
     assert any("积压" in s for s in audit_leaks(high_pp))
+
+
+def test_timeline_checklist_tracks_phase_milestones():
+    early = timeline_checklist("GER", {
+        "game_year": 1936, "idle_research": 0, "active_laws": ["民用经济"],
+        "construction_queue": ["民用工厂: 15厂(1处)"],
+    })
+    assert any("[已完成]36开局: 科研槽满载" == s for s in early)
+    assert any("[待补]36开局: 切部分动员/战时经济" == s for s in early)
+    assert any("[已完成]36开局: 民工建造推进" == s for s in early)
+
+    hol = timeline_checklist("GER", {"game_year": 1936, "divisions": 32, "political_power": 30}, route="早战荷兰")
+    assert any("[已完成]早战荷兰: 师数≥30" == s for s in hol)
+    assert any("[待补]早战荷兰: 政治点够造宣称" == s for s in hol)
+
+    war = timeline_checklist("GER", {"game_year": 1940, "at_war": True, "fuel_pct": 20, "equipment_deficit": 1200, "active_docks": 8})
+    assert any("[待补]战时: 燃料储备≥35%" == s for s in war)
+    assert any("[已完成]战时: 控住装备缺口" == s for s in war)
+    assert any("[已完成]战时: 保障船坞护航" == s for s in war)

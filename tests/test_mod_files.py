@@ -127,7 +127,10 @@ def test_alt_c_toggle_hidden_in_ironman_and_no_preset_questions():
     text = GUI.read_text(encoding="utf-8")
     assert 'shortcut = "ALT+C"' in block(text, 'name = "ai_advisor_toggle"')
     buttons = [re.search(r'\bname\s*=\s*"?(\w+)', b).group(1) for _, b in blocks_of(text, "buttonType")]
-    assert buttons == ["ai_advisor_toggle", "ai_advisor_close"]
+    assert buttons == [
+        "ai_advisor_toggle", "ai_advisor_close",
+        "ai_advisor_quick_1", "ai_advisor_quick_2", "ai_advisor_quick_3", "ai_advisor_quick_4",
+    ]
 
     scripted = SCRIPTED.read_text(encoding="utf-8")
     for content in (text, scripted, *(path.read_text(encoding="utf-8") for path in LOC.values())):

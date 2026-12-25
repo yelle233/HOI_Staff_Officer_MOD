@@ -135,6 +135,10 @@
             <ul id="sources"></ul>
             <label class="check"><input id="full-intel-on" type="checkbox" checked><span>允许分析游戏内获取不到的数据（全国家/地区/海峡/全局机制）</span></label>
             <p class="hint">默认开启，适合新手单人局学习与排错。开启后参谋可读取全图国家、地区、海峡控制、战况、空军、补给与装备模板；联机对局请先征得房主同意或关闭此项。</p>
+            <label for="hotkey">呼出快捷键</label>
+            <select id="hotkey"></select>
+            <label class="check"><input id="auto-follow-on" type="checkbox" checked><span>跟随游戏自动启动参谋</span></label>
+            <label class="check"><input id="tray-min-on" type="checkbox" checked><span>最小化时隐藏到系统托盘</span></label>
           </div>
         </section>
         <aside>
@@ -229,6 +233,9 @@
       data.approved_endpoint = visionOn ? $("endpoint").value.trim() : "";
       data.web = $("web-on").checked;
       data.full_intel = $("full-intel-on").checked;
+      data.hotkey = $("hotkey").value || "ALT+C";
+      data.auto_follow = $("auto-follow-on").checked;
+      data.minimize_to_tray = $("tray-min-on").checked;
     }
     $("controls").disabled = true;
     report(action === "test" ? "正在连接主模型…" : "正在更新本机设置…");
@@ -244,6 +251,9 @@
           $("vision-model").value = "";
           $("web-on").checked = false;
           $("full-intel-on").checked = true;
+          $("hotkey").value = "ALT+C";
+          $("auto-follow-on").checked = true;
+          $("tray-min-on").checked = true;
         }
         report(action === "save" ? "设置已保存，可以关闭此页。" : "设置和密钥已清除，可以关闭此页。", "ok");
       }
@@ -257,7 +267,7 @@
   $("clear").addEventListener("click", () => {
     if (confirm("确定清除全部厂商的模型设置和密钥吗？此操作无法撤销。")) run("clear");
   });
-  request("load").then(({profile, vision, web, full_intel, catalog}) => {
+  request("load").then(({profile, vision, web, full_intel, hotkey, auto_follow, minimize_to_tray, hotkeys, catalog}) => {
     if (profile) {
       fill(profile);
       report("已载入本机设置，密钥不回显。");
@@ -270,8 +280,19 @@
       $("vision-on").disabled = false;
       $("vision-on").checked = true;
     }
+    const sel = $("hotkey");
+    sel.textContent = "";
+    for (const item of (hotkeys || ["ALT+C"])) {
+      const opt = document.createElement("option");
+      opt.value = item;
+      opt.textContent = item;
+      sel.appendChild(opt);
+    }
+    sel.value = hotkey || "ALT+C";
     $("web-on").checked = web === true;
     $("full-intel-on").checked = full_intel !== false;
+    $("auto-follow-on").checked = auto_follow !== false;
+    $("tray-min-on").checked = minimize_to_tray !== false;
     renderSources(catalog);
     $("controls").disabled = false;
   }).catch(() => report(expired, "error"));

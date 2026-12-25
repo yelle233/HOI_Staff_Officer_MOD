@@ -3,7 +3,9 @@
 #include <windows.h>
 #include <imm.h>
 
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -111,6 +113,16 @@ WNDPROC g_origWndProc;
 bool g_imeComposing;
 bool g_eatImeBackDown;
 bool g_eatImeBackUp;
+long g_lastQuickSeq = 0;
+std::atomic<unsigned> g_hotkeyVk{0x43};   // 'C'
+std::atomic<unsigned> g_hotkeyMods{1};    // 1=ALT, 2=CTRL, 4=SHIFT
+const char* const kQuickQuestions[] = {
+    nullptr,
+    "\xe8\xaf\xb7\xe5\xaf\xb9\xe6\x88\x91\xe5\x9b\xbd\xe5\x81\x9a\xe4\xb8\x80\xe6\xac\xa1\xe5\x85\xa8\xe5\xb1\x80\xe4\xbd\x93\xe6\xa3\x80\xef\xbc\x88\xe5\xb7\xa5\xe4\xb8\x9a/\xe9\x83\xa8\xe9\x98\x9f/\xe8\xa1\xa5\xe7\xbb\x99/\xe5\xa4\x96\xe4\xba\xa4/\xe6\xb5\xb7\xe5\xb3\xa1\xef\xbc\x89",  // 请对我国做一次全局体检（工业/部队/补给/外交/海峡）
+    "\xe8\xbf\x99\xe4\xb8\xaa\xe4\xba\x8b\xe4\xbb\xb6\xe6\x80\x8e\xe4\xb9\x88\xe9\x80\x89",  // 这个事件怎么选
+    "\xe6\x8e\x92\xe6\x9f\xa5\xe6\x88\x91\xe7\x9a\x84\xe8\xb4\xb8\xe6\x98\x93\xe5\x92\x8c\xe8\xb5\x84\xe6\xba\x90\xe7\xbc\xba\xe5\x8f\xa3\xe5\x8f\x8a\xe6\xb5\xb7\xe5\xb3\xa1\xe5\xb0\x81\xe9\x94\x81\xe5\x8e\x9f\xe5\x9b\xa0",  // 排查我的贸易和资源缺口及海峡封锁原因
+    "\xe6\x88\x91\xe7\x8e\xb0\xe5\x9c\xa8\xe4\xb8\x8b\xe4\xb8\x80\xe6\xad\xa5\xe4\xbc\x98\xe5\x85\x88\xe5\x81\x9a\xe4\xbb\x80\xe4\xb9\x88",  // 我现在下一步优先做什么
+};
 
 void AppendUtf8(std::string& out, uint32_t c) {
     if (c < 0x80) {
@@ -441,11 +453,32 @@ void RecordEventBox(void* box, const char* widget, const MsvcString* text) {
     g_eventBoxes.push_back({box, widget, std::move(val), seq});
 }
 
+void HandleQuickBridge(const MsvcString* text) {
+    if (!text) return;
+    MsvcStrCopy copy{text, {}, 0, false};
+    if (!Guard(CallCopyMsvcString, &copy, "reading quick button bridge") || !copy.ok || copy.len == 0) return;
+    std::string val(copy.buf, copy.len);
+    size_t sep = val.find('_');
+    if (sep == std::string::npos) return;
+    long id = std::strtol(val.substr(0, sep).c_str(), nullptr, 10);
+    long seq = std::strtol(val.substr(sep + 1).c_str(), nullptr, 10);
+    if (seq <= 0 || id < 1 || id > 4) return;
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (seq == g_lastQuickSeq) return;
+    g_lastQuickSeq = seq;
+    if (g_submits.size() >= kMaxSubmitQueue) g_submits.erase(g_submits.begin());
+    g_submits.emplace_back(kInputBox, kQuickQuestions[id]);
+}
+
 void __fastcall hk_itbSetText(void* box, MsvcString* text) {
     o_itbSetText(box, text);
     if (!box || !g_itbVt) return;
     BoxName bn{box, g_itbVt, {}, false};
     if (!Guard(CallBoxName, &bn, "reading an instant text box name") || !bn.ok) return;
+    if (strcmp(bn.name, "ai_advisor_cmd_bridge") == 0) {
+        HandleQuickBridge(text);
+        return;
+    }
     if (IsEventWidget(bn.name)) {
         RecordEventBox(box, bn.name, text);
         return;
@@ -561,16 +594,32 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp) {
             consume = g_submitGate.Release();
         } else if (m->message == WM_CHAR && m->hwnd == g_gameWindow && m->wParam == '\r') {
             consume = g_submitGate.Held();
-        } else if (m->message == WM_KEYDOWN && m->hwnd == g_gameWindow && GetFocus() == g_gameWindow) {
+        } else if ((m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) && m->hwnd == g_gameWindow &&
+                   GetFocus() == g_gameWindow) {
             bool composing = g_imeComposing || IsImeComposing(g_gameWindow);
-            if (m->wParam == VK_BACK || m->wParam == VK_PROCESSKEY) {
+            unsigned hkVk = g_hotkeyVk.load(std::memory_order_relaxed);
+            unsigned hkMods = g_hotkeyMods.load(std::memory_order_relaxed);
+            bool isCustom = !(hkVk == 0x43u && hkMods == 1u);
+            if (isCustom && !composing && (m->lParam & kEnterRepeatBit) == 0 && m->wParam == hkVk) {
+                bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0 || (m->message == WM_SYSKEYDOWN);
+                bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                bool match = (((hkMods & 1u) != 0) == altDown) &&
+                             (((hkMods & 2u) != 0) == ctrlDown) &&
+                             (((hkMods & 4u) != 0) == shiftDown);
+                if (match) {
+                    PostMessageW(g_gameWindow, WM_SYSKEYDOWN, 'C', (1L << 29));
+                    PostMessageW(g_gameWindow, WM_SYSKEYUP, 'C', (1L << 29) | (1L << 30) | (1L << 31));
+                    consume = true;
+                }
+            } else if (m->message == WM_KEYDOWN && (m->wParam == VK_BACK || m->wParam == VK_PROCESSKEY)) {
                 unsigned scan = (static_cast<unsigned>(m->lParam) >> 16) & 0xFFu;
                 if (m->wParam == VK_BACK) {
                     g_eatImeBackDown = composing;
                 } else if (scan == 0x0Eu) {
                     g_eatImeBackDown = true;
                 }
-            } else if (m->wParam == VK_RETURN) {
+            } else if (m->message == WM_KEYDOWN && m->wParam == VK_RETURN) {
                 consume = g_submitGate.Enter(composing, (m->lParam & kEnterRepeatBit) != 0);
             }
         }
@@ -863,6 +912,15 @@ bool ActiveEvent(std::string* outJson) {
     }
     j += "]}";
     *outJson = std::move(j);
+    return true;
+}
+
+bool SetHotkey(unsigned vk, unsigned mods) {
+    bool validVk = (vk >= 0x30u && vk <= 0x5Au) || (vk >= 0x70u && vk <= 0x7Bu);
+    if (!validVk || mods > 7u) return false;
+    g_hotkeyVk.store(vk, std::memory_order_relaxed);
+    g_hotkeyMods.store(mods, std::memory_order_relaxed);
+    core::Log("hotkey set: vk=%#x mods=%u", vk, mods);
     return true;
 }
 

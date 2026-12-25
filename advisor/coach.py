@@ -2,13 +2,14 @@
 
 import json
 import re
+import time
 from dataclasses import replace
 from urllib.parse import urlsplit
 
 from .answer import MAX_LINES, _unique_object, clean, compact, private_text, scope_unknown, validate
 from .facts import brief, messages
 from .readiness import ACTIONS, CATEGORIES
-from .transport import ModelError, chat, check_key, loopback, normalize
+from .transport import ModelError, chat, chat_stream, check_key, loopback, normalize
 
 
 PRIVATE_REPLY = ("army", "请移除路径或密钥后再提问")
@@ -97,6 +98,30 @@ def _event_choice(raw, count, key):
             or (key and key in reason)):
         return None
     return choice - 1, reason
+
+
+_PARTIAL_TEXT = re.compile(r'"text"\s*:\s*"((?:\\.|[^"\\])*)"')
+
+
+def _extract_partial_lines(raw: str, key: str) -> list[tuple[str, str]]:
+    """Safely extract completed JSON text entries from a streaming response."""
+    if not isinstance(raw, str) or (key and key in raw):
+        return []
+    out = []
+    for match in _PARTIAL_TEXT.finditer(raw):
+        try:
+            text = json.loads('"' + match.group(1) + '"')
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(text, str) or private_text(text) or (key and key in text):
+            continue
+        cleaned = clean(text)
+        if not cleaned or (key and key in cleaned):
+            continue
+        out.append(("army", cleaned))
+        if len(out) >= MAX_LINES:
+            break
+    return out
 
 
 def _diagnostic(local_lines, message):
@@ -238,7 +263,8 @@ class Coach:
         except Exception:
             return False
 
-    def ask(self, question: str, facts: dict, local_lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    def ask(self, question: str, facts: dict, local_lines: list[tuple[str, str]],
+            *, on_progress=None) -> list[tuple[str, str]]:
         if private_text(question):
             return [PRIVATE_REPLY]
         raw = question
@@ -274,7 +300,23 @@ class Coach:
         while True:
             payload = messages(question, selected, self._history, repair=repair, full_intel=full_intel)
             try:
-                content = self.send(profile, key, payload)
+                if self.send is chat and callable(on_progress):
+                    last_emit = [0.0, 0]
+
+                    def _stream_cb(acc):
+                        now = time.monotonic()
+                        partial = _extract_partial_lines(acc, key)
+                        if partial and (len(partial) != last_emit[1] or now - last_emit[0] >= 0.25):
+                            last_emit[0] = now
+                            last_emit[1] = len(partial)
+                            try:
+                                on_progress(partial)
+                            except Exception:
+                                pass
+
+                    content = chat_stream(profile, key, payload, on_chunk=_stream_cb)
+                else:
+                    content = self.send(profile, key, payload)
                 plain = not content.lstrip().startswith(("{", "[", "```"))
                 if _FILTERED.search(content) or (plain and _REFUSAL.search(content)):
                     raise ModelError("refusal")

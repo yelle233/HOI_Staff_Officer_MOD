@@ -37,6 +37,22 @@ scripted_gui = {
 			ai_advisor_close_click = {
 				clr_country_flag = ai_advisor_open
 			}
+			ai_advisor_quick_1_click = {
+				add_to_variable = { ai_advisor_cmd_seq = 1 }
+				set_variable = { ai_advisor_cmd_id = 1 }
+			}
+			ai_advisor_quick_2_click = {
+				add_to_variable = { ai_advisor_cmd_seq = 1 }
+				set_variable = { ai_advisor_cmd_id = 2 }
+			}
+			ai_advisor_quick_3_click = {
+				add_to_variable = { ai_advisor_cmd_seq = 1 }
+				set_variable = { ai_advisor_cmd_id = 3 }
+			}
+			ai_advisor_quick_4_click = {
+				add_to_variable = { ai_advisor_cmd_seq = 1 }
+				set_variable = { ai_advisor_cmd_id = 4 }
+			}
 		}
 	}
 }

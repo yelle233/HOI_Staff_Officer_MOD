@@ -20,7 +20,16 @@
 #define IDC_ACTIVE 1023
 #define IDC_NAV_HOME 1020
 #define IDC_NAV_MODELS 1021
+#define IDC_NAV_CHAT 1024
+#define IDC_AUTO_FOLLOW 1025
+#define IDC_TRAY_MIN 1026
+#define IDC_LABEL_HOTKEY 1027
+#define IDC_HOTKEY 1028
 #define IDC_STATUS 1030
+#define IDC_CHAT_LOG 1200
+#define IDC_CHAT_COPY 1201
+#define IDC_CHAT_CLEAR 1202
+#define IDC_CHAT_INFO 1203
 #define IDC_M_PROVIDER 1100
 #define IDC_M_MODEL 1101
 #define IDC_M_KEY 1102
@@ -56,9 +65,10 @@ BEGIN
     LTEXT           "   随军参谋    /    STAFF OFFICER", IDC_HEADER, 0, 0, 360, 26, SS_LEFT | SS_CENTERIMAGE
     LTEXT           "", IDC_BRASS, 0, 26, 360, 2, SS_LEFT
 
-    PUSHBUTTON      "参谋主页", IDC_NAV_HOME, 16, 34, 82, 15, WS_TABSTOP
-    PUSHBUTTON      "模型设置", IDC_NAV_MODELS, 104, 34, 82, 15, WS_TABSTOP
-    LTEXT           "", IDC_ACTIVE, 192, 36, 152, 12, SS_RIGHT | SS_ENDELLIPSIS
+    PUSHBUTTON      "参谋主页", IDC_NAV_HOME, 16, 34, 62, 15, WS_TABSTOP
+    PUSHBUTTON      "对话记录", IDC_NAV_CHAT, 82, 34, 62, 15, WS_TABSTOP
+    PUSHBUTTON      "模型设置", IDC_NAV_MODELS, 148, 34, 62, 15, WS_TABSTOP
+    LTEXT           "", IDC_ACTIVE, 214, 36, 130, 12, SS_RIGHT | SS_ENDELLIPSIS
 
     LTEXT           "安装：检测中……", IDC_HOME_INSTALL, 16, 61, 328, 15, SS_LEFT
     LTEXT           "连接：未运行", IDC_HOME_CONN, 16, 79, 328, 15, SS_LEFT
@@ -70,8 +80,17 @@ BEGIN
     PUSHBUTTON      "仅安装模组", IDC_MODONLY, 100, 167, 76, 16, WS_TABSTOP
     PUSHBUTTON      "重新安装", IDC_REINSTALL, 184, 167, 76, 16, WS_TABSTOP
     PUSHBUTTON      "卸载参谋", IDC_UNINSTALL, 268, 167, 76, 16, WS_TABSTOP
-    LTEXT           "在 Paradox 启动器里启用“随军参谋”，再手动启动游戏。\r\n进入非铁人对局后按 Alt+C 提问。参谋窗口可以最小化。", IDC_HOME_HELP, 16, 190, 328, 28, SS_LEFT
-    LTEXT           "", IDC_STATUS, 16, 223, 328, 35, SS_LEFT
+    LTEXT           "在 Paradox 启动器里启用“随军参谋”，再手动启动游戏。\r\n进入非铁人对局后按 Alt+C 提问。参谋窗口可以最小化。", IDC_HOME_HELP, 16, 185, 328, 22, SS_LEFT
+    CONTROL         "跟随游戏自动启动", IDC_AUTO_FOLLOW, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 209, 98, 11
+    CONTROL         "最小化到托盘", IDC_TRAY_MIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 118, 209, 82, 11
+    LTEXT           "快捷键", IDC_LABEL_HOTKEY, 206, 210, 34, 11, SS_LEFT
+    COMBOBOX        IDC_HOTKEY, 242, 208, 102, 56, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_STATUS, 16, 225, 328, 35, SS_LEFT
+
+    EDITTEXT        IDC_CHAT_LOG, 16, 55, 328, 176, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON      "复制全部", IDC_CHAT_COPY, 16, 237, 74, 18, WS_TABSTOP
+    PUSHBUTTON      "清空显示", IDC_CHAT_CLEAR, 96, 237, 74, 18, WS_TABSTOP
+    LTEXT           "游戏内提问后，完整回复会实时同步至此，支持滚动与复制。", IDC_CHAT_INFO, 176, 239, 168, 16, SS_LEFT
 
     LTEXT           "模型厂商", IDC_LABEL_PROVIDER, 16, 57, 60, 11, SS_LEFT
     COMBOBOX        IDC_M_PROVIDER, 80, 55, 264, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP

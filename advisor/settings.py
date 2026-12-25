@@ -24,6 +24,44 @@ from .transport import ModelError, Profile, chat, check_key, loopback, normalize
 VISION_INSTRUCTION = "只读图中带符号百分比。只输出如 -12.5% 的原值，看不清则输出 ?。"
 VISION_TEXT = re.compile(r"-[0-9]{1,3}(?:\.[0-9]{1,2})?%")
 MAX_PNG = 24576
+HOTKEY_OPTIONS = (
+    "ALT+C", "ALT+Q", "ALT+A", "ALT+X", "ALT+V", "ALT+Z",
+    "F8", "F9", "F10", "F11", "CTRL+ALT+C", "SHIFT+F9",
+)
+_HOTKEY_VK = {
+    "C": 0x43, "Q": 0x51, "A": 0x41, "X": 0x58, "V": 0x56, "Z": 0x5A,
+    "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A,
+}
+
+
+def parse_hotkey(spec) -> tuple[int, int]:
+    """Parse a hotkey option into (vk, mods_bitmask) where 1=ALT, 2=CTRL, 4=SHIFT."""
+    if not isinstance(spec, str):
+        return 0x43, 1
+    parts = [p.strip().upper() for p in spec.split("+") if p.strip()]
+    if not parts:
+        return 0x43, 1
+    mods = 0
+    key_name = parts[-1]
+    for mod in parts[:-1]:
+        if mod == "ALT":
+            mods |= 1
+        elif mod == "CTRL":
+            mods |= 2
+        elif mod == "SHIFT":
+            mods |= 4
+    vk = _HOTKEY_VK.get(key_name)
+    if vk is None:
+        return 0x43, 1
+    return vk, mods
+
+
+def _normalize_hotkey(value) -> str:
+    if isinstance(value, str):
+        up = value.strip().upper()
+        if up in HOTKEY_OPTIONS:
+            return up
+    return "ALT+C"
 
 
 class _Credential(ctypes.Structure):
@@ -154,6 +192,21 @@ def _full_intel(data):
     return False if isinstance(data, dict) and data.get("full_intel") is False else True
 
 
+def _bool_default_on(data, key):
+    return False if isinstance(data, dict) and data.get(key) is False else True
+
+
+def _prefs(data):
+    if not isinstance(data, dict):
+        return {"full_intel": True, "hotkey": "ALT+C", "auto_follow": True, "minimize_to_tray": True}
+    return {
+        "full_intel": _full_intel(data),
+        "hotkey": _normalize_hotkey(data.get("hotkey")),
+        "auto_follow": _bool_default_on(data, "auto_follow"),
+        "minimize_to_tray": _bool_default_on(data, "minimize_to_tray"),
+    }
+
+
 class Store:
     # One lock for every instance: a reader never sees a credential whose settings commit is pending.
     _LOCK = threading.RLock()
@@ -194,15 +247,15 @@ class Store:
                 pass
         return profile, data.get("credential") is True, data.get("web") is True, vision
 
-    def _read_all(self):
-        """(active, others, full_intel): active is an entry or None; others maps provider id to its public entry."""
+    def _read_all_prefs(self):
+        """(active, others, prefs): prefs contains full_intel, hotkey, auto_follow, minimize_to_tray."""
         text = self._text()
         try:
             data = json.loads(text or "{}")
         except (ValueError, RecursionError):
-            return None, {}, True
+            return None, {}, _prefs({})
         if not isinstance(data, dict):
-            return None, {}, True
+            return None, {}, _prefs({})
         active = self._entry(data) if "endpoint" in data else None
         others = {}
         found = data.get("others")
@@ -210,27 +263,50 @@ class Store:
             entry = self._entry(record) if isinstance(record, dict) else None
             if name in PRESETS and entry and entry[0].provider == name:
                 others[name] = entry
-        return active, others, _full_intel(data)
+        return active, others, _prefs(data)
+
+    def _read_all(self):
+        """(active, others, full_intel): active is an entry or None; others maps provider id to its public entry."""
+        active, others, prefs = self._read_all_prefs()
+        return active, others, prefs["full_intel"]
 
     def _state(self):
         """(active, others): active is an entry or None; others maps provider id to its public entry."""
-        active, others, _ = self._read_all()
+        active, others, _ = self._read_all_prefs()
         return active, others
 
     def _record(self, entry):
         profile, credential, web, vision = entry
         return asdict(profile) | {"credential": credential, "web": web} | ({"vision": vision} if vision else {})
 
-    def _commit(self, active, others, full_intel=None):
+    def _commit(self, active, others, full_intel=None, *, hotkey=None, auto_follow=None, minimize_to_tray=None):
         """Atomically replace the settings file. Credentials are never written here."""
-        fi = self._read_all()[2] if full_intel is None else bool(full_intel)
+        cur = self._read_all_prefs()[2]
+        fi = cur["full_intel"] if full_intel is None else bool(full_intel)
+        hk = cur["hotkey"] if hotkey is None else _normalize_hotkey(hotkey)
+        af = cur["auto_follow"] if auto_follow is None else bool(auto_follow)
+        mt = cur["minimize_to_tray"] if minimize_to_tray is None else bool(minimize_to_tray)
         data = self._record(active) if active else {}
         if others:
             data["others"] = {name: self._record(entry) for name, entry in others.items()}
+        has_custom_prefs = (not fi) or (hk != "ALT+C") or (not af) or (not mt)
         if data:
             data["full_intel"] = fi
-        elif not fi:
-            data["full_intel"] = False
+            if hk != "ALT+C":
+                data["hotkey"] = hk
+            if not af:
+                data["auto_follow"] = False
+            if not mt:
+                data["minimize_to_tray"] = False
+        elif has_custom_prefs:
+            if not fi:
+                data["full_intel"] = False
+            if hk != "ALT+C":
+                data["hotkey"] = hk
+            if not af:
+                data["auto_follow"] = False
+            if not mt:
+                data["minimize_to_tray"] = False
         if not data:
             self.path.unlink(missing_ok=True)
             return
@@ -289,14 +365,44 @@ class Store:
         return active is not None and active[2]
 
     def full_intel_enabled(self) -> bool:
-        return self._read_all()[2]
+        return self._read_all_prefs()[2]["full_intel"]
 
     def set_full_intel(self, enabled: bool) -> None:
         if type(enabled) is not bool:
             raise ModelError("config")
         with self._LOCK:
-            active, others, _ = self._read_all()
+            active, others, _ = self._read_all_prefs()
             self._commit(active, others, full_intel=enabled)
+
+    def hotkey(self) -> str:
+        return self._read_all_prefs()[2]["hotkey"]
+
+    def set_hotkey(self, spec: str) -> None:
+        if not isinstance(spec, str) or spec.strip().upper() not in HOTKEY_OPTIONS:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all_prefs()
+            self._commit(active, others, hotkey=spec.strip().upper())
+
+    def auto_follow_enabled(self) -> bool:
+        return self._read_all_prefs()[2]["auto_follow"]
+
+    def set_auto_follow(self, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all_prefs()
+            self._commit(active, others, auto_follow=enabled)
+
+    def minimize_to_tray_enabled(self) -> bool:
+        return self._read_all_prefs()[2]["minimize_to_tray"]
+
+    def set_minimize_to_tray(self, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise ModelError("config")
+        with self._LOCK:
+            active, others, _ = self._read_all_prefs()
+            self._commit(active, others, minimize_to_tray=enabled)
 
     def key(self, profile: Profile) -> str:
         """The public lookup is active-only: an inactive provider's secret is never returned."""
@@ -328,12 +434,15 @@ class Store:
         send(profile, _resolve(self, profile, key, remembered=True), [{"role": "user", "content": "Reply OK."}])
 
     def save(self, profile: Profile, key: str, *, vision_model="", approved_endpoint="", web=False,
-             full_intel=None) -> None:
+             full_intel=None, hotkey=None, auto_follow=None, minimize_to_tray=None) -> None:
         profile = normalize(profile)
         with self._LOCK:
             resolved = _resolve(self, profile, key, remembered=True)
             if (type(web) is not bool or bool(vision_model) != bool(approved_endpoint)
-                    or (full_intel is not None and type(full_intel) is not bool)):
+                    or (full_intel is not None and type(full_intel) is not bool)
+                    or (auto_follow is not None and type(auto_follow) is not bool)
+                    or (minimize_to_tray is not None and type(minimize_to_tray) is not bool)
+                    or (hotkey is not None and (not isinstance(hotkey, str) or hotkey.strip().upper() not in HOTKEY_OPTIONS))):
                 raise ModelError("config")
             vision = _approval(profile, vision_model, approved_endpoint) if vision_model else None
             active, others = self._state()
@@ -347,7 +456,9 @@ class Store:
             if key:
                 operations.append((_target(profile), key))
             entry = (profile, bool(resolved), web, vision)
-            self._transact(operations, lambda: self._commit(entry, others, full_intel=full_intel))
+            self._transact(operations, lambda: self._commit(
+                entry, others, full_intel=full_intel, hotkey=hotkey,
+                auto_follow=auto_follow, minimize_to_tray=minimize_to_tray))
 
     def remove(self, provider) -> None:
         with self._LOCK:
@@ -365,7 +476,8 @@ class Store:
             active, others = self._state()
             entries = ([active] if active else []) + list(others.values())
             operations = [(_target(entry[0]), None) for entry in entries if entry[1]]
-            self._transact(operations, lambda: self._commit(None, {}, full_intel=True))
+            self._transact(operations, lambda: self._commit(
+                None, {}, full_intel=True, hotkey="ALT+C", auto_follow=True, minimize_to_tray=True))
 
 
 class _SetupServer(ThreadingHTTPServer):
@@ -443,9 +555,13 @@ class _Handler(BaseHTTPRequestHandler):
         store = self.server.store
         if self.path == "/load":
             current, vision = store.load(), store.vision()
+            prefs = store._read_all_prefs()[2]
             return {"profile": asdict(current) if current else None,
                     "vision": {"endpoint": vision.endpoint, "model": vision.model} if vision else None,
-                    "web": store.web_enabled(), "full_intel": store.full_intel_enabled(), "catalog": catalog()}
+                    "web": store.web_enabled(), "full_intel": prefs["full_intel"],
+                    "hotkey": prefs["hotkey"], "auto_follow": prefs["auto_follow"],
+                    "minimize_to_tray": prefs["minimize_to_tray"],
+                    "hotkeys": list(HOTKEY_OPTIONS), "catalog": catalog()}
         if self.path == "/clear":
             store.clear()
             return {}
@@ -464,9 +580,13 @@ class _Handler(BaseHTTPRequestHandler):
                              [{"role": "user", "content": "Reply OK."}])
         elif self.path == "/save":
             full_intel = data["full_intel"] if "full_intel" in data else None
+            hotkey = data["hotkey"] if "hotkey" in data else None
+            auto_follow = data["auto_follow"] if "auto_follow" in data else None
+            minimize_to_tray = data["minimize_to_tray"] if "minimize_to_tray" in data else None
             store.save(profile, key, vision_model=data.get("vision_model", ""),
                        approved_endpoint=data.get("approved_endpoint", ""), web=data.get("web", False),
-                       full_intel=full_intel)
+                       full_intel=full_intel, hotkey=hotkey, auto_follow=auto_follow,
+                       minimize_to_tray=minimize_to_tray)
         else:
             raise ModelError("config")
         return {}

@@ -260,10 +260,11 @@ def scope_unknown(text):
 
 _WORLD_INTEL_FIELDS = (
     "world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics",
+    "war_comparison",
 )
 _LOCAL_DETAIL_FIELDS = ("equipment_stock", "mil_lines", "naval_lines", "local_intel", "construction_queue",
-                        "active_research", "army_composition", "diplomacy_status", "playbook_120",
-                        "campaign_plan", "coach_leaks") + _WORLD_INTEL_FIELDS
+                        "active_research", "army_composition", "navy_composition", "occupation_summary",
+                        "diplomacy_status", "playbook_120", "campaign_plan", "coach_leaks") + _WORLD_INTEL_FIELDS
 
 
 def _world_numbers(selected):

@@ -5,19 +5,24 @@ import copy
 import ctypes
 import queue
 import threading
+import time
 from ctypes import wintypes as wt
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from advisor import desktop
 from advisor.providers import PRESETS
+from advisor.settings import HOTKEY_OPTIONS
 from advisor.transport import ModelError, chat, loopback
 
 IDD = 101
 IDS = {
     "HEADER": 1000, "BRASS": 1001, "HOME_INSTALL": 1010, "HOME_CONN": 1011, "HOME_MODEL": 1012, "HOME_DIR": 1013,
     "PRIMARY": 1014, "CHOOSE": 1015, "UNINSTALL": 1016, "MODONLY": 1017, "REINSTALL": 1018, "HOME_HELP": 1022,
-    "NAV_HOME": 1020, "NAV_MODELS": 1021, "STATUS": 1030, "M_PROVIDER": 1100, "M_MODEL": 1101, "M_KEY": 1102,
+    "NAV_HOME": 1020, "NAV_MODELS": 1021, "NAV_CHAT": 1024,
+    "AUTO_FOLLOW": 1025, "TRAY_MIN": 1026, "LABEL_HOTKEY": 1027, "HOTKEY": 1028,
+    "STATUS": 1030, "CHAT_LOG": 1200, "CHAT_COPY": 1201, "CHAT_CLEAR": 1202, "CHAT_INFO": 1203,
+    "M_PROVIDER": 1100, "M_MODEL": 1101, "M_KEY": 1102,
     "M_ADDR": 1103, "M_HINT": 1104, "M_ADV": 1105, "M_ENDPOINT": 1106, "M_VISION": 1107, "M_WEB": 1108,
     "M_TEST": 1109, "M_SAVE": 1110, "M_DELETE": 1111, "M_CLEAR": 1112, "M_STATUS": 1113, "M_BACKUP": 1114,
     "M_VISION_MODEL": 1115, "M_CREDENTIAL": 1116, "LABEL_PROVIDER": 1040, "LABEL_MODEL": 1041, "LABEL_KEY": 1042,
@@ -25,7 +30,8 @@ IDS = {
     "MANAGE": 1019, "ACTIVE": 1023, "PRIVACY": 1117, "M_FULL_INTEL": 1118,
 }
 SECONDARY_IDS = (1015, 1016, 1017, 1018)
-HOME_IDS = (1010, 1011, 1012, 1013, 1014, 1019, *SECONDARY_IDS, 1022, 1030)
+HOME_IDS = (1010, 1011, 1012, 1013, 1014, 1019, *SECONDARY_IDS, 1022, 1025, 1026, 1027, 1028, 1030)
+CHAT_IDS = (1200, 1201, 1202, 1203)
 STATIC_ENDPOINT_IDS = (1043, 1103)
 EDIT_ENDPOINT_IDS = (1044, 1106)
 ADVANCED_IDS = (1045, 1114, 1046, 1115, 1107, 1108, 1118, 1111, 1112)
@@ -48,12 +54,18 @@ ERROR_ALREADY_EXISTS = 183
 MUTEX = "Local\\HOI4StaffOfficer.Dashboard"
 # COLORREF values: 0x00BBGGRR
 PAPER, FOREST, BRASS, INK = 0xECF4F7, 0x313826, 0x618FB4, 0x2C3523
-WM_INITDIALOG, WM_COMMAND, WM_TIMER, WM_CLOSE = 0x0110, 0x0111, 0x0113, 0x0010
+WM_INITDIALOG, WM_COMMAND, WM_TIMER, WM_CLOSE, WM_SIZE = 0x0110, 0x0111, 0x0113, 0x0010, 0x0005
+WM_TRAY = 0x8001
+WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
+SIZE_MINIMIZED = 1
+NIM_ADD, NIM_DELETE = 0, 2
+NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
 WM_CTLCOLORDLG, WM_CTLCOLORSTATIC, WM_SETFONT = 0x0136, 0x0138, 0x0030
 CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL, CB_GETCURSEL = 0x014B, 0x0143, 0x014E, 0x0147
 CB_LIMITTEXT = 0x0141
 BM_GETCHECK, BM_SETCHECK, EM_SETLIMITTEXT = 0x00F0, 0x00F1, 0x00C5
-SW_HIDE, SW_SHOW = 0, 5
+SW_HIDE, SW_SHOW, SW_RESTORE = 0, 5, 9
+AUTO_FOLLOW_INTERVAL = 2.0
 ERROR_STATUS = "设置没有完成，请重试。"
 PAGE_UNAVAILABLE = "请先在模型设置页填写服务地址。"
 DEFAULT_CREDENTIAL_NEW = "尚未保存密钥，请填写后保存。"
@@ -78,9 +90,9 @@ def _thread(task):
     threading.Thread(target=task, daemon=True).start()
 
 
-def _runtime_target(stop, report):
+def _runtime_target(stop, report, on_history=None):
     from advisor import runtime
-    return runtime.run(stop=stop, report=report)
+    return runtime.run(stop=stop, report=report, on_history=on_history, auto_follow=True)
 
 
 def _is_local(endpoint):
@@ -133,13 +145,16 @@ def _clear_task(store, provider):
 class Dashboard:
     """All dashboard behaviour. Controls, background spawning and the runtime are injected, so tests drive it directly."""
 
-    def __init__(self, controls, store, base, *, spawn=None, send=chat, runtime_target=None):
+    def __init__(self, controls, store, base, *, spawn=None, send=chat, runtime_target=None,
+                 is_game_running=None, clock=time.monotonic):
         self.c = controls
         self.store = store
         self.base = Path(base)
         self.spawn = spawn or _thread
         self.send = send
         self.runtime_target = runtime_target or _runtime_target
+        self.is_game_running = is_game_running
+        self.clock = clock
         self.runner = desktop.Runner()
         self.inbox = queue.Queue()
         self.busy = None
@@ -154,17 +169,43 @@ class Dashboard:
         self.enabled = {}
         self.last_hint = ""
         self.error = ""
+        self.chat_text = ""
+        self.manual_stopped = False
+        self._last_follow_poll = None
         self.active = None
         self.unreadable = False
         self.filling = 0
+        self.auto_follow = self._read_pref("auto_follow_enabled", True)
+        self.minimize_to_tray = self._read_pref("minimize_to_tray_enabled", True)
+        self.hotkey = self._read_pref("hotkey", "ALT+C")
         self._load_active()
         self.page = desktop.ModelPage(store)
+
+    def _read_pref(self, name, default):
+        fn = getattr(self.store, name, None)
+        if callable(fn):
+            try:
+                val = fn()
+                if isinstance(default, bool):
+                    return val if isinstance(val, bool) else default
+                if isinstance(val, str) and val in HOTKEY_OPTIONS:
+                    return val
+            except Exception:
+                pass
+        return default
 
     # ---- setup and rendering
 
     def init(self, models=False):
         for name in PRESETS:
             self.c.combo_add(IDS["M_PROVIDER"], PRESETS[name].label)
+        for hk in HOTKEY_OPTIONS:
+            self.c.combo_add(IDS["HOTKEY"], hk)
+        with self._quiet():
+            self.c.set_check(IDS["AUTO_FOLLOW"], self.auto_follow)
+            self.c.set_check(IDS["TRAY_MIN"], self.minimize_to_tray)
+            self.c.combo_select(IDS["HOTKEY"], list(HOTKEY_OPTIONS).index(self.hotkey) if self.hotkey in HOTKEY_OPTIONS else 0)
+            self.c.set_text(IDS["CHAT_LOG"], self.chat_text or "暂无对话记录。启动参谋并在游戏内提问后，这里会实时同步完整回复。")
         self.show("models" if models else "home")
         self.fill_model()
         if self.page.status:
@@ -175,6 +216,8 @@ class Dashboard:
         self.view = view
         for item in HOME_IDS:
             self.c.show(item, view == "home")
+        for item in CHAT_IDS:
+            self.c.show(item, view == "chat")
         for item in MODEL_IDS:
             self.c.show(item, view == "models")
         self._layout()
@@ -287,7 +330,11 @@ class Dashboard:
             IDS["MODONLY"]: manage,
             IDS["REINSTALL"]: manage and self._game_ready(),
             IDS["NAV_HOME"]: idle and self.view != "home",
+            IDS["NAV_CHAT"]: idle and self.view != "chat",
             IDS["NAV_MODELS"]: idle and self.view != "models",
+            IDS["AUTO_FOLLOW"]: idle,
+            IDS["TRAY_MIN"]: idle,
+            IDS["HOTKEY"]: idle,
         }
         desired.update({item: idle for item in INPUT_IDS})
         for item, value in desired.items():
@@ -329,6 +376,9 @@ class Dashboard:
                 self.last_hint = text
                 if self.busy is None and self.shown.get(IDS["STATUS"]) == "正在启动参谋……":
                     self.set_status("")
+            elif kind == "history":
+                self.chat_text = text or ""
+                self.c.set_text(IDS["CHAT_LOG"], self.chat_text or "暂无对话记录。启动参谋并在游戏内提问后，这里会实时同步完整回复。")
             elif kind == "error":
                 self.error = text
                 self.set_status(text)
@@ -337,10 +387,29 @@ class Dashboard:
                     self.busy = None
                 if not self.error:
                     self.set_status("参谋已停止。")
+        self._poll_auto_follow()
         self.refresh_home()
         if self.closing and self.busy is None and not self.runner.running and not self.closed:
             self.closed = True
             self.c.end()
+
+    def _poll_auto_follow(self):
+        if (not self.auto_follow or self.is_game_running is None or self.runner.running
+                or self.busy is not None or self.closing or self.installation.action != "start"):
+            return
+        now = self.clock()
+        if self._last_follow_poll is not None and now - self._last_follow_poll < AUTO_FOLLOW_INTERVAL:
+            return
+        self._last_follow_poll = now
+        try:
+            running = bool(self.is_game_running())
+        except Exception:
+            return
+        if not running:
+            self.manual_stopped = False
+            return
+        if not self.manual_stopped:
+            self.start_runtime()
 
     def _finish(self, label, ok, value):
         self.busy = None
@@ -383,12 +452,26 @@ class Dashboard:
             return self.request_close()
         if item == IDS["NAV_HOME"]:
             return self.show("home")
+        if item == IDS["NAV_CHAT"]:
+            return self.show("chat")
         if item == IDS["NAV_MODELS"]:
             return self.show("models")
-        if self.view == "home" and item in MODEL_IDS:
+        if self.view == "home" and item in (MODEL_IDS + CHAT_IDS):
             return
-        if self.view == "models" and item in HOME_IDS:
+        if self.view == "chat" and item in (HOME_IDS + MODEL_IDS):
             return
+        if self.view == "models" and item in (HOME_IDS + CHAT_IDS):
+            return
+        if item == IDS["AUTO_FOLLOW"] and code == BN_CLICKED:
+            return self._toggle_auto_follow()
+        if item == IDS["TRAY_MIN"] and code == BN_CLICKED:
+            return self._toggle_tray()
+        if item == IDS["HOTKEY"] and code == CBN_SELCHANGE:
+            return self._change_hotkey(self.c.combo_index(IDS["HOTKEY"]))
+        if item == IDS["CHAT_COPY"] and code == BN_CLICKED:
+            return self.copy_chat()
+        if item == IDS["CHAT_CLEAR"] and code == BN_CLICKED:
+            return self.clear_chat()
         if self.view == "home" and item in SECONDARY_IDS and not self.c.is_checked(IDS["MANAGE"]):
             return
         if self.view == "models" and item in ADVANCED_IDS and not self.c.is_checked(IDS["M_ADV"]):
@@ -509,9 +592,61 @@ class Dashboard:
         if self.c.ask(question, default_no=True):
             self.manage("uninstall")
 
+    def _toggle_auto_follow(self):
+        self.auto_follow = bool(self.c.is_checked(IDS["AUTO_FOLLOW"]))
+        fn = getattr(self.store, "set_auto_follow", None)
+        if callable(fn):
+            try:
+                fn(self.auto_follow)
+            except Exception:
+                self.set_status(ERROR_STATUS)
+                return
+        self.set_status("已开启跟随游戏自动启动。" if self.auto_follow else "已关闭跟随游戏自动启动。")
+
+    def _toggle_tray(self):
+        self.minimize_to_tray = bool(self.c.is_checked(IDS["TRAY_MIN"]))
+        fn = getattr(self.store, "set_minimize_to_tray", None)
+        if callable(fn):
+            try:
+                fn(self.minimize_to_tray)
+            except Exception:
+                self.set_status(ERROR_STATUS)
+                return
+        self.set_status("最小化时将隐藏到系统托盘。" if self.minimize_to_tray else "最小化时保留在任务栏。")
+
+    def _change_hotkey(self, index):
+        if index < 0 or index >= len(HOTKEY_OPTIONS):
+            return
+        spec = HOTKEY_OPTIONS[index]
+        self.hotkey = spec
+        fn = getattr(self.store, "set_hotkey", None)
+        if callable(fn):
+            try:
+                fn(spec)
+            except Exception:
+                self.set_status(ERROR_STATUS)
+                return
+        self.set_status(f"呼出快捷键已设为 {spec}（重启参谋生效）。")
+
+    def copy_chat(self):
+        if not self.chat_text:
+            self.c.set_text(IDS["CHAT_INFO"], "当前没有可复制的对话。")
+            return
+        copier = getattr(self.c, "copy_text", None)
+        if callable(copier) and copier(self.chat_text):
+            self.c.set_text(IDS["CHAT_INFO"], "已复制全部对话到剪贴板。")
+        else:
+            self.c.set_text(IDS["CHAT_INFO"], "复制失败，请手动选中复制。")
+
+    def clear_chat(self):
+        self.chat_text = ""
+        self.c.set_text(IDS["CHAT_LOG"], "已清空显示。下次游戏内提问会自动同步。")
+        self.c.set_text(IDS["CHAT_INFO"], "已清空桌面同步显示（不影响游戏内记录）。")
+
     def start_runtime(self):
         if self.busy is not None or self.runner.running:
             return
+        self.manual_stopped = False
         self.last_hint = ""
         self.error = ""
         self.runner.start(self.runtime_target)
@@ -519,6 +654,7 @@ class Dashboard:
         self._lock()
 
     def stop_runtime(self):
+        self.manual_stopped = True
         self.runner.stop()
         self.busy = "stop"
         self.set_status("正在停止参谋……")
@@ -620,6 +756,33 @@ class _Win32Controls:
     def end(self):
         self.api.EndDialog(self.hwnd, 0)
 
+    def copy_text(self, text):
+        try:
+            u = self.api.user32
+            k = self.api.kernel32
+            raw = (text + "\0").encode("utf-16-le")
+            if not u.OpenClipboard(self.hwnd):
+                return False
+            try:
+                u.EmptyClipboard()
+                hmem = k.GlobalAlloc(0x0042, len(raw))  # GHND
+                if not hmem:
+                    return False
+                ptr = k.GlobalLock(hmem)
+                if not ptr:
+                    k.GlobalFree(hmem)
+                    return False
+                ctypes.memmove(ptr, raw, len(raw))
+                k.GlobalUnlock(hmem)
+                if not u.SetClipboardData(13, hmem):  # CF_UNICODETEXT
+                    k.GlobalFree(hmem)
+                    return False
+                return True
+            finally:
+                u.CloseClipboard()
+        except Exception:
+            return False
+
 
 def browse_folder(api, hwnd):
     class BROWSEINFOW(ctypes.Structure):
@@ -649,6 +812,8 @@ class _Api:
         gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         self.shell32 = ctypes.WinDLL("shell32")
         self.ole32 = ctypes.WinDLL("ole32")
+        self.user32 = user32
+        self.kernel32 = kernel32
 
         def bind(lib, name, restype, *argtypes):
             fn = getattr(lib, name)
@@ -686,9 +851,35 @@ class _Api:
         self.shell32.SHGetPathFromIDListW.restype = wt.BOOL
         self.ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
         self.ole32.CoTaskMemFree.restype = None
+        self.LoadIconW = bind(user32, "LoadIconW", wt.HANDLE, wt.HINSTANCE, ctypes.c_void_p)
+        self.SetForegroundWindow = bind(user32, "SetForegroundWindow", wt.BOOL, wt.HWND)
+        self.GetCursorPos = bind(user32, "GetCursorPos", wt.BOOL, ctypes.POINTER(wt.POINT))
+        self.CreatePopupMenu = bind(user32, "CreatePopupMenu", wt.HANDLE)
+        self.AppendMenuW = bind(user32, "AppendMenuW", wt.BOOL, wt.HANDLE, wt.UINT, ctypes.c_size_t, wt.LPCWSTR)
+        self.TrackPopupMenu = bind(user32, "TrackPopupMenu", wt.BOOL, wt.HANDLE, wt.UINT, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wt.HWND, ctypes.c_void_p)
+        self.DestroyMenu = bind(user32, "DestroyMenu", wt.BOOL, wt.HANDLE)
+        self.OpenClipboard = bind(user32, "OpenClipboard", wt.BOOL, wt.HWND)
+        self.CloseClipboard = bind(user32, "CloseClipboard", wt.BOOL)
+        self.EmptyClipboard = bind(user32, "EmptyClipboard", wt.BOOL)
+        self.SetClipboardData = bind(user32, "SetClipboardData", wt.HANDLE, wt.UINT, wt.HANDLE)
+        self.GlobalAlloc = bind(kernel32, "GlobalAlloc", wt.HANDLE, wt.UINT, ctypes.c_size_t)
+        self.GlobalLock = bind(kernel32, "GlobalLock", ctypes.c_void_p, wt.HANDLE)
+        self.GlobalUnlock = bind(kernel32, "GlobalUnlock", wt.BOOL, wt.HANDLE)
+        self.GlobalFree = bind(kernel32, "GlobalFree", wt.HANDLE, wt.HANDLE)
+        self.shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.c_void_p]
+        self.shell32.Shell_NotifyIconW.restype = wt.BOOL
 
 
 _state = None
+
+
+class _NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT),
+        ("uFlags", wt.UINT), ("uCallbackMessage", wt.UINT), ("hIcon", wt.HANDLE),
+        ("szTip", wt.WCHAR * 128),
+    ]
 
 
 class _Session:
@@ -703,7 +894,40 @@ class _Session:
         self.controls = None
         self.base = None
         self.store = None
+        self.hwnd = None
+        self.tray_added = False
         self.failed = False
+
+    def add_tray(self):
+        if not self.hwnd or self.tray_added:
+            return
+        nid = _NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = self.api.LoadIconW(None, ctypes.c_void_p(32512))  # IDI_APPLICATION
+        nid.szTip = "随军参谋（点击恢复窗口）"
+        if self.api.shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
+            self.tray_added = True
+
+    def remove_tray(self):
+        if not self.hwnd or not self.tray_added:
+            return
+        nid = _NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        self.api.shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        self.tray_added = False
+
+    def restore_from_tray(self):
+        self.remove_tray()
+        if self.hwnd:
+            self.api.ShowWindow(self.hwnd, SW_SHOW)
+            self.api.ShowWindow(self.hwnd, SW_RESTORE)
+            self.api.SetForegroundWindow(self.hwnd)
 
     def brush(self, color):
         if color not in self.brushes:
@@ -711,12 +935,42 @@ class _Session:
         return self.brushes[color]
 
     def close(self):
+        self.remove_tray()
         for brush in self.brushes.values():
             self.api.DeleteObject(brush)
         self.brushes.clear()
         if self.font:
             self.api.DeleteObject(self.font)
             self.font = None
+
+
+def _show_tray_menu(session, hwnd):
+    api = session.api
+    menu = api.CreatePopupMenu()
+    if not menu:
+        return
+    try:
+        api.AppendMenuW(menu, 0, 1, "显示窗口")
+        label = "停止参谋" if session.dashboard.runner.running else "启动参谋"
+        api.AppendMenuW(menu, 0, 2, label)
+        api.AppendMenuW(menu, 0x800, 0, None)  # MF_SEPARATOR
+        api.AppendMenuW(menu, 0, 3, "退出")
+        pt = wt.POINT()
+        api.GetCursorPos(ctypes.byref(pt))
+        api.SetForegroundWindow(hwnd)
+        cmd = api.TrackPopupMenu(menu, 0x0100 | 0x0002, pt.x, pt.y, 0, hwnd, None)
+        if cmd == 1:
+            session.restore_from_tray()
+        elif cmd == 2:
+            if session.dashboard.runner.running:
+                session.dashboard.stop_runtime()
+            else:
+                session.dashboard.start_runtime()
+        elif cmd == 3:
+            session.restore_from_tray()
+            session.dashboard.request_close()
+    finally:
+        api.DestroyMenu(menu)
 
 
 def _dlgproc(hwnd, msg, wp, lp):
@@ -732,6 +986,20 @@ def _dlgproc(hwnd, msg, wp, lp):
         if msg == WM_TIMER:
             session.dashboard.tick()
             return 1
+        if msg == WM_SIZE and wp == SIZE_MINIMIZED:
+            if session.dashboard is not None and session.dashboard.minimize_to_tray:
+                session.add_tray()
+                session.api.ShowWindow(hwnd, SW_HIDE)
+                return 1
+            return 0
+        if msg == WM_TRAY:
+            if lp in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                session.restore_from_tray()
+                return 1
+            if lp == WM_RBUTTONUP:
+                _show_tray_menu(session, hwnd)
+                return 1
+            return 0
         if msg == WM_CLOSE:
             session.dashboard.request_close()
             return 1
@@ -765,6 +1033,7 @@ def _dlgproc(hwnd, msg, wp, lp):
 
 def _init(session, hwnd):
     api = session.api
+    session.hwnd = hwnd
     session.controls = _Win32Controls(api, hwnd)
     session.font = api.CreateFontW(-22, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI")
     api.SendDlgItemMessageW(hwnd, IDS["HEADER"], WM_SETFONT, session.font, 1)
@@ -776,7 +1045,8 @@ def _init(session, hwnd):
         session.controls.info(desktop.ERROR_TEXT)
         api.EndDialog(hwnd, 1)
         return 0
-    session.dashboard = Dashboard(session.controls, session.store, session.base, send=chat)
+    session.dashboard = Dashboard(session.controls, session.store, session.base, send=chat,
+                                  is_game_running=desktop.game_running)
     session.dashboard.init(models=session.settings)
     session.dashboard.detect()
     return 1

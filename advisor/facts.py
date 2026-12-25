@@ -395,15 +395,18 @@ _BRIEF_LIST_FIELDS = (
     ("active_research", 8, 36),
     ("equipment_stock", 10, 96),
     ("army_composition", 8, 40),
+    ("navy_composition", 6, 64),
+    ("occupation_summary", 6, 80),
     ("local_intel", 6, 48),
     ("playbook_120", 5, 56),
-    ("campaign_plan", 4, 48),
+    ("campaign_plan", 6, 64),
     ("coach_leaks", 3, 48),
     ("world_overview", 6, 96),
     ("strait_status", 10, 96),
     ("foreign_countries", 10, 128),
     ("region_intel", 8, 112),
     ("world_mechanics", 8, 112),
+    ("war_comparison", 6, 112),
 )
 
 
@@ -480,9 +483,12 @@ FULL_INTEL_SYSTEM = """
 - foreign_countries：相关/交战/被提及/工业前列他国的实时兵力(师数/舰艇/运输船/人力)、工厂(民/军/坞)、法案、稳定度、战支、燃料、当前国策及与本国的双边关系(敌对/盟友/贸易/禁运/宣称)；
 - region_intel：被提及地区的归属/控制/工业/资源/抵抗度，全球紧缺或被问资源的主产控制国排名，以及占领状态；
 - world_mechanics：当前贸易明细、禁运对象、运输船余量、全局战斗/空域/补给网/天气/权力平衡/突袭/学说/和谈/编制模板统计。
+- war_comparison：问及“能不能打/早战/进攻/对比”时，提供目标国（及其阵营/保障国）的师数、民工/军工/船坞、舰队/运输船对比与战前短板。
+- navy_composition / occupation_summary：本国舰队各舰种构成及占领区抵抗度/顺从度。
+- campaign_plan：含本局阶段与 [已完成]/[待补] 的时间轴关键里程碑核对清单。
 分析要求：
 - 当玩家问“为什么买不到某资源/无法进口/断航”时，务必优先核查 strait_status（是否某海峡/运河被敌方控制、争夺中或已封锁）、foreign_countries（交战/禁运/阵营）、region_intel（资源主产国被谁控制）以及运输船余量，直接精准指出具体原因和解决路线（如改向其他陆路/未封锁贸易国购买、夺回控制省、建合成炼油厂）。
-- 当玩家询问他国兵力/工业/国策或全球局势对比时，可直接依据 foreign_countries、world_overview、region_intel 给出明确判断与数值引用，不要再说“不含敌国兵力或地图数据”。
+- 当玩家询问他国兵力/工业/国策或“现在能不能打某国”时，优先结合 war_comparison、foreign_countries、world_overview、region_intel 给出明确胜算判断、数值对比与最先要补的短板，不要再说“不含敌国兵力或地图数据”。
 - 引用实时数值须与摘要一致，不得凭空捏造；通用 1.20 老玩家打法与操作建议仍鼓励直给。"""
 
 

@@ -713,3 +713,62 @@ def test_full_intel_toggle_defaults_on_and_saves_in_advanced_section(harness):
     assert harness.store.full_intel_enabled() is False
     assert harness.controls.checks[1118] is False
 
+
+def test_chat_tab_sync_copy_and_clear(harness):
+    copied = []
+    harness.controls.copy_text = lambda text: (copied.append(text), True)[1]
+    harness.dash.on_command(win32.IDS["NAV_CHAT"], BN_CLICKED)
+    assert harness.dash.view == "chat"
+    assert harness.controls.visible[win32.IDS["CHAT_LOG"]] is True
+    assert harness.controls.visible[win32.IDS["PRIMARY"]] is False
+    harness.dash.runner.events.put(("history", "你：局势如何\r\n结论：稳步推进"))
+    harness.dash.tick()
+    assert "稳步推进" in harness.controls.text[win32.IDS["CHAT_LOG"]]
+    harness.dash.on_command(win32.IDS["CHAT_COPY"], BN_CLICKED)
+    assert copied == ["你：局势如何\r\n结论：稳步推进"]
+    harness.dash.on_command(win32.IDS["CHAT_CLEAR"], BN_CLICKED)
+    assert harness.dash.chat_text == ""
+
+
+def test_auto_follow_tray_and_hotkey_preferences(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop, "locate", lambda selected: (tmp_path / "user", selected))
+    controls = FakeControls()
+    store = Store(tmp_path / "settings.json", FakeVault())
+    now = [0.0]
+    game_on = [False]
+    dash = win32.Dashboard(
+        controls, store, tmp_path / "package",
+        spawn=lambda fn: fn(),
+        runtime_target=lambda stop, report: stop.wait(5),
+        is_game_running=lambda: game_on[0],
+        clock=lambda: now[0],
+    )
+    dash.init()
+    dash.installation = desktop.Installation("start", "已就绪")
+    assert controls.checks[win32.IDS["AUTO_FOLLOW"]] is True
+    assert controls.checks[win32.IDS["TRAY_MIN"]] is True
+    dash.tick()
+    assert not dash.runner.running
+    game_on[0] = True
+    now[0] = 3.0
+    dash.tick()
+    assert dash.runner.running
+    dash.stop_runtime()
+    dash.runner.stop()
+    for _ in range(50):
+        dash.tick()
+        if not dash.runner.running:
+            break
+        time.sleep(0.01)
+    assert dash.manual_stopped is True
+    now[0] = 10.0
+    dash.tick()
+    assert not dash.runner.running
+    # Changing hotkey & tray persists in Store.
+    controls.selected[win32.IDS["HOTKEY"]] = 1
+    dash.on_command(win32.IDS["HOTKEY"], CBN_SELCHANGE)
+    assert store.hotkey() == "ALT+Q"
+    controls.checks[win32.IDS["TRAY_MIN"]] = False
+    dash.on_command(win32.IDS["TRAY_MIN"], BN_CLICKED)
+    assert store.minimize_to_tray_enabled() is False
+

@@ -69,6 +69,9 @@ MORE_HINT = "输入“更多提示”查看其余提醒"
 PRIVATE_STATUS = "请移除路径或密钥后再提问"
 STATUS_READY = "按回车发送"
 STATUS_THINKING = "正在看局势…"
+STATUS_READING_WORLD = "正在读取全图状态…"
+STATUS_ANALYZING = "正在推演建议…"
+STATUS_STREAMING = "正在接收回复…"
 STATUS_NO_PLUGIN = "插件没有响应，请稍候"
 STATUS_ALERT = "有新的紧急提示，输入“紧急提示”查看"
 STATUS_RESOLVED = "紧急提示已全部解除"
@@ -369,6 +372,12 @@ def _extract_mil_lines(country, player, labels, types=None, amounts=None):
         daily = line.get("daily_output")
         if _finite_num(daily) and daily > 0:
             notes.append(f"日{daily:g}")
+        else:
+            speed, cost = line.get("speed"), line.get("cost")
+            if _finite_num(speed) and speed > 0 and _finite_num(cost) and cost > 0:
+                calc = round(speed / cost, 1)
+                if calc > 0:
+                    notes.append(f"日约{calc:g}")
         short = _line_shortage(line, player)
         if short:
             notes.append(short)
@@ -553,20 +562,97 @@ def _extract_diplomacy(country, player):
     return out[:4]
 
 
-def _extract_army_composition(country, player, labels):
+def _extract_navy_composition(country, player, labels):
+    """Parse real HOI4 1.20.2.1 units -> fleet -> task_force -> ship -> definition counts."""
+    units = country.block("units") if country is not None else None
+    if units is None or not _own_block(units, player):
+        return []
+    counts = Counter()
+    for fleet in units.blocks("fleet"):
+        if not _own_block(fleet, player):
+            continue
+        for tf in fleet.blocks("task_force"):
+            if not _own_block(tf, player):
+                continue
+            for ship in tf.blocks("ship"):
+                if not _own_block(ship, player):
+                    continue
+                defn = ship.get("definition")
+                if isinstance(defn, str) and defn:
+                    name = labels.name(defn) or _FALLBACK_LABELS.get(defn, "") or defn
+                    counts[name] += 1
+    if not counts:
+        return []
+    return [f"{name}: {cnt}艘" for name, cnt in counts.most_common(6)]
+
+
+def _extract_occupation_summary(country, player, atlas=None):
+    """Parse real HOI4 1.20.2.1 occupation_status -> occupation -> TAG resistance/compliance."""
+    occ = country.block("occupation_status") if country is not None else None
+    if occ is None or not _own_block(occ, player):
+        return []
+    holder = occ.block("occupation")
+    if holder is None:
+        return []
+    rows = []
+    for otag, blk in holder.children():
+        if not otag or not TAG.fullmatch(otag) or not isinstance(blk, Block):
+            continue
+        rv = blk.get("resistance")
+        cv = blk.get("compliance")
+        res_pct = None
+        comp_pct = None
+        if _finite_num(rv, low=0):
+            res_pct = round(rv * 100, 1) if 0 < rv <= 1 else (round(rv, 1) if rv <= 100 else None)
+        if _finite_num(cv, low=0):
+            comp_pct = round(cv * 100, 1) if 0 < cv <= 1 else (round(cv, 1) if cv <= 100 else None)
+        if res_pct is None and comp_pct is None:
+            continue
+        cname = atlas.country_name(otag) if atlas is not None else otag
+        parts = []
+        if res_pct is not None:
+            parts.append(f"抵抗{res_pct:g}%")
+        if comp_pct is not None:
+            parts.append(f"顺从{comp_pct:g}%")
+        rows.append((-(res_pct or 0), f"{cname}: {' '.join(parts)}"))
+    rows.sort(key=lambda item: item[0])
+    return [text for _, text in rows[:6]]
+
+
+def _extract_army_composition(country, player, labels, extra_templates=None):
     divs, _ = divisions(country, player)
     if not divs:
         return []
+    raw_divs = {}
+    if extra_templates:
+        units = country.block("units") if country is not None else None
+        if units is not None and _own_block(units, player):
+            for d in units.blocks("division"):
+                if not _own_block(d, player):
+                    continue
+                id_blk = d.block("id")
+                tid_blk = d.block("division_template_id")
+                if id_blk is not None and tid_blk is not None:
+                    dkey = (id_blk.get("type"), id_blk.get("id"))
+                    tkey = (tid_blk.get("type"), tid_blk.get("id"))
+                    if tkey in extra_templates:
+                        raw_divs[dkey] = extra_templates[tkey]
+                    elif (None, tid_blk.get("id")) in extra_templates:
+                        raw_divs[dkey] = extra_templates[(None, tid_blk.get("id"))]
     counts = Counter()
     for div in divs:
+        regs = div.regiments
+        sup_list = div.support
+        if not regs and div.key in raw_divs:
+            regs, sup_list, _ = raw_divs[div.key]
         parts = []
-        if div.regiments:
-            for unit, cnt in div.regiments.most_common(3):
+        if regs:
+            for unit, cnt in regs.most_common(3):
                 uname = _UNIT_SHORT.get(unit) or labels.name(unit)
                 if uname:
                     parts.append(f"{uname}×{cnt}")
-        if div.support:
-            sup = [_SUPPORT_SHORT.get(s) or labels.name(s) for s in div.support]
+        if sup_list:
+            sup = [_SUPPORT_SHORT.get(s) or labels.name(s) for s in sup_list]
             sup = [s for s in sup if s][:2]
             if sup:
                 parts.append("+".join(sup))
@@ -642,12 +728,15 @@ def _collect_icons(game_dir):
 
 class Session:
     def __init__(self, client, coach, focus, game_log, clock=time.monotonic, *, auto_alerts=False, llm_first=False,
-                 allow_full_intel=False):
+                 allow_full_intel=False, on_history=None):
         self.client = client
         self.coach = coach
         self._focus_factory = focus
         self.game_log = Path(game_log)
         self.clock = clock
+        self._on_history = on_history
+        self._hotkey_spec = "ALT+C"
+        self._toggle_tip = DEFAULT_TOGGLE_TIP
         self.connected = False
         self.hint = ""
         self.game_dir = None
@@ -748,6 +837,7 @@ class Session:
         self._alert_index, self._alert_since = 0, None
         self.had_alerts = False
         self.paused = True
+        self._sync_hotkey()
         self._auto_probe = None
         self.anchor = None
         self.player = None
@@ -759,8 +849,26 @@ class Session:
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_READY)
         self._write(KEY_ALERT, "")
-        self._write(KEY_ALERT_TIP, DEFAULT_TOGGLE_TIP)
+        self._write(KEY_ALERT_TIP, self._toggle_tip)
+        self._emit_history()
         return True
+
+    def _sync_hotkey(self):
+        fn = getattr(self.coach.store, "hotkey", None)
+        spec = "ALT+C"
+        if callable(fn):
+            try:
+                val = fn()
+                if isinstance(val, str) and val.strip():
+                    spec = val.strip().upper()
+            except Exception:
+                spec = "ALT+C"
+        self._hotkey_spec = spec
+        self._toggle_tip = DEFAULT_TOGGLE_TIP if spec == "ALT+C" else f"打开或关闭随军参谋面板（快捷键 {spec}）"
+        if spec != "ALT+C":
+            from .settings import parse_hotkey
+            vk, mods = parse_hotkey(spec)
+            self._probe("hotkey.set", str(vk), str(mods))
 
     def _read_encoding(self):
         hex_text = self._probe("loc.hex", KEY_ENCODING)
@@ -1177,6 +1285,7 @@ class Session:
         enriched = self._enrich_facts(facts, country, player)
         world_used = False
         if self._full_intel_enabled() and self.world_intel is not None:
+            self._write(KEY_STATUS, STATUS_READING_WORLD)
             focus_names = None
             if self.focus is not None:
                 rules = getattr(self.focus, "_cached_rules", None)
@@ -1198,7 +1307,8 @@ class Session:
                     enriched["game_date"] = world_data["game_date"]
                 if world_data.get("game_year") is not None and enriched.get("game_year") is None:
                     enriched["game_year"] = world_data["game_year"]
-                for key in ("world_overview", "strait_status", "foreign_countries", "region_intel", "world_mechanics"):
+                for key in ("world_overview", "strait_status", "foreign_countries", "region_intel",
+                            "world_mechanics", "war_comparison"):
                     if world_data.get(key):
                         enriched[key] = world_data[key]
                         world_used = True
@@ -1213,6 +1323,19 @@ class Session:
                             enriched["mil_lines"] = _extract_mil_lines(country, player, labels, merged, amounts)
                         if any("未识别型号" in r for r in enriched.get("naval_lines", ())):
                             enriched["naval_lines"] = _extract_naval_lines(country, player, labels, merged, amounts)
+                        if not enriched.get("equipment_stock") and amounts:
+                            stock_rows = _extract_equipment_stock(country, player, labels, merged, amounts)
+                            if stock_rows:
+                                enriched["equipment_stock"] = stock_rows
+                    except Exception:
+                        pass
+                tpl_map = world_data.get("global_templates")
+                if tpl_map and country is not None and player and not enriched.get("army_composition"):
+                    labels = self.labels or _GameLabels(self.game_dir)
+                    try:
+                        comp = _extract_army_composition(country, player, labels, extra_templates=tpl_map)
+                        if comp:
+                            enriched["army_composition"] = comp
                     except Exception:
                         pass
         intel = self._gather_local_intel(question, facts, frame, player, country, valid, campaign, line_rows)
@@ -1234,8 +1357,22 @@ class Session:
         except Exception:
             fallback = []
         fallback = [(ARMY, text) for text in intel] or fallback
+        self._write(KEY_STATUS, STATUS_ANALYZING)
+
+        def _on_progress(partial_lines):
+            try:
+                self._write(KEY_STATUS, STATUS_STREAMING)
+                self._write_preview(question, partial_lines, player)
+            except Exception:
+                pass
+
         try:
-            lines = self.coach.ask(raw, enriched, fallback)
+            lines = self.coach.ask(raw, enriched, fallback, on_progress=_on_progress)
+        except TypeError:
+            try:
+                lines = self.coach.ask(raw, enriched, fallback)
+            except Exception:
+                return [("", GENERIC_FAILURE)], []
         except Exception:
             return [("", GENERIC_FAILURE)], []
         if lines == [PRIVATE_REPLY]:
@@ -1311,6 +1448,8 @@ class Session:
                 ("active_research", lambda: _extract_research(country, player, labels)),
                 ("equipment_stock", lambda: _extract_equipment_stock(country, player, labels, types, amounts)),
                 ("army_composition", lambda: _extract_army_composition(country, player, labels)),
+                ("navy_composition", lambda: _extract_navy_composition(country, player, labels)),
+                ("occupation_summary", lambda: _extract_occupation_summary(country, player, self.atlas)),
             ):
                 try:
                     items = fn()
@@ -1478,9 +1617,18 @@ class Session:
                   and not self.paused and self.player is not None and self._capture_armed)
         if wanted and self.capture is None:
             try:
-                capture = self.capture_factory(self.pid, self.exe)
+                from .settings import parse_hotkey
+                hk = parse_hotkey(self._hotkey_spec)
+                capture = self.capture_factory(self.pid, self.exe, hotkey=hk)
                 capture.eligible = lambda: self._capture_eligible(local)
                 self.capture = capture.__enter__()
+            except TypeError:
+                try:
+                    capture = self.capture_factory(self.pid, self.exe)
+                    capture.eligible = lambda: self._capture_eligible(local)
+                    self.capture = capture.__enter__()
+                except Exception:
+                    self.capture = None
             except Exception:
                 self.capture = None
         elif not wanted:
@@ -1579,8 +1727,9 @@ class Session:
         self._write(KEY_TITLE, TITLE)
         self._write(KEY_STATUS, STATUS_NEW_GAME)
         self._write(KEY_ALERT, "")
-        self._write(KEY_ALERT_TIP, DEFAULT_TOGGLE_TIP)
+        self._write(KEY_ALERT_TIP, self._toggle_tip)
         self._auto_probe = None
+        self._emit_history()
 
     def _clear(self):
         self.performance = Performance()
@@ -1594,6 +1743,7 @@ class Session:
         self.more = []
         self._write_log()
         self._write(KEY_STATUS, STATUS_READY)
+        self._emit_history()
 
     # ------------------------------------------------------------ alerts
 
@@ -1640,11 +1790,11 @@ class Session:
 
     def _alert_tooltip(self, combined):
         if not combined:
-            return DEFAULT_TOGGLE_TIP
+            return self._toggle_tip
         rows = ["%d. %s" % (i, body) for i, (_, body) in enumerate(combined, 1)]
-        return DEFAULT_TOGGLE_TIP + "\\n\\n§Y未处理事项（共%d项）：§!\\n" % len(combined) + "\\n".join(rows)
+        return self._toggle_tip + "\\n\\n§Y未处理事项（共%d项）：§!\\n" % len(combined) + "\\n".join(rows)
 
-    def _update_alerts(self, facts, now=None):
+    def _update_alerts(self, facts, now=None, country=None):
         before = self.alerts.active.copy()
         before_nudges = list(self._nudges)
         new = self.alerts.update(facts)
@@ -1658,7 +1808,20 @@ class Session:
                 raise
             except Exception:
                 event_title = ""
-            self._nudges = coach_nudges(facts, active_event_title=event_title)
+            nudges = list(coach_nudges(facts, active_event_title=event_title))
+            if self._full_intel_enabled() and self.world_intel is not None and self.player:
+                try:
+                    world_alerts = self.world_intel.monitor_alerts(self.player, country, facts)
+                    seen_body = {body for _, body in nudges}
+                    for item in world_alerts:
+                        if item[1] not in seen_body:
+                            nudges.append(item)
+                            seen_body.add(item[1])
+                except Disconnected:
+                    raise
+                except Exception:
+                    pass
+            self._nudges = nudges[:6]
         else:
             self._nudges = []
         if self.alerts.active != before:
@@ -1699,9 +1862,9 @@ class Session:
         if player is None:
             self.paused = True
             return
-        facts = self._read_facts(player)
+        facts, country = self._read_country(player)
         if facts:
-            self._update_alerts(facts, now)
+            self._update_alerts(facts, now, country=country)
 
     def _title(self):
         count = len(self.alerts.active)
@@ -1799,6 +1962,36 @@ class Session:
             parts.extend(answers)
         self._write(KEY_LOG, "\\n".join(parts))
 
+    def _write_preview(self, question, preview_lines, player):
+        asked = question if len(question) <= MAX_ASKED else question[:MAX_ASKED - 1] + "…"
+        rendered = [self._render(icon, text, player, shown=idx == 0) for idx, (icon, text) in enumerate(preview_lines)]
+        parts = list(self.notice) + ["你：" + asked] + rendered
+        for asked_old, answers_old in self.history:
+            parts.extend(["", ROUND_SEPARATOR, "", "你：" + asked_old, *answers_old])
+        self._write(KEY_LOG, "\\n".join(parts))
+
+    def _plain_transcript(self):
+        if not self.history:
+            return ""
+        blocks = []
+        for asked, answers in self.history:
+            clean_ans = []
+            for line in answers:
+                txt = re.sub(r"§[A-Za-z0-9!]", "", line)
+                txt = re.sub(r"£[A-Za-z0-9_]+\s?", "", txt)
+                txt = re.sub(r"@[A-Z0-9]{3}\s?", "", txt)
+                clean_ans.append(txt.rstrip())
+            blocks.append("你：" + asked + "\r\n" + "\r\n".join(clean_ans))
+        return ("\r\n" + ("─" * 28) + "\r\n").join(blocks)
+
+    def _emit_history(self):
+        cb = self._on_history
+        if callable(cb):
+            try:
+                cb(self._plain_transcript())
+            except Exception:
+                pass
+
     def _format_body(self, body):
         verdict = _VERDICT_PREFIX.match(body)
         if verdict and verdict.group(1):
@@ -1839,14 +2032,16 @@ class Session:
         del self.history[HISTORY_ROUNDS:]
         self._write_log()
         self._write(KEY_STATUS, STATUS_READY)
+        self._emit_history()
 
 
-def run(*, stop=None, report=print):
+def run(*, stop=None, report=print, on_history=None, auto_follow=False):
     store = Store()
     coach = Coach(store, send=chat)
     game_log = modinstall.user_dir(modinstall.documents_dir()) / "logs" / "game.log"
     client = pipe_client.Client(pipe_client.PipeTransport())
-    session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True, allow_full_intel=True)
+    session = Session(client, coach, FocusIndex, game_log, auto_alerts=True, llm_first=True,
+                      allow_full_intel=True, on_history=on_history)
     seen_game = False
     failures = 0
     last_hint = None
@@ -1874,6 +2069,12 @@ def run(*, stop=None, report=print):
                     failures += 1
                     if failures == 1 or failures % 5 == 0:
                         if not modinstall.game_running():
+                            if auto_follow:
+                                seen_game = False
+                                failures = 0
+                                say("游戏已退出，已切回待机，等待下次启动游戏……")
+                                wait(RETRY_SECONDS)
+                                continue
                             say("游戏已退出，随军参谋也已结束。")
                             return 0
                     say("与游戏断开，等待重新连接……")
